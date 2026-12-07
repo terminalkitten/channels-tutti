@@ -29,6 +29,12 @@ pub struct Config {
     #[arg(long, env = "TUTTI_DEFAULT_CAPACITY", default_value_t = 100)]
     pub default_capacity: usize,
 
+    /// Capacity of normal channels matching a glob (`*`, `?`, `[seq]`), as
+    /// `PATTERN=N`; repeatable, first match wins. Patterns match names on the wire, so
+    /// include the layer's prefix: `asgi.http.request=200`.
+    #[arg(long = "capacity", env = "TUTTI_CAPACITY", value_delimiter = ',', value_parser = parse_capacity)]
+    pub capacity: Vec<(String, usize)>,
+
     /// Group membership expiry, in seconds.
     #[arg(long, env = "TUTTI_GROUP_EXPIRY", default_value_t = 86400)]
     pub group_expiry: u64,
@@ -36,6 +42,12 @@ pub struct Config {
     /// Reject FLUSH requests.
     #[arg(long, env = "TUTTI_DISABLE_FLUSH")]
     pub disable_flush: bool,
+}
+
+fn parse_capacity(s: &str) -> Result<(String, usize), String> {
+    let (pattern, n) = s.rsplit_once('=').ok_or("expected PATTERN=N")?;
+    let n = n.parse().map_err(|e| format!("capacity {n:?}: {e}"))?;
+    Ok((pattern.to_owned(), n))
 }
 
 fn parse_octal(s: &str) -> Result<u32, String> {
@@ -64,8 +76,13 @@ mod tests {
             "unix:///tmp/t.sock",
             "--unix-mode",
             "0660",
+            "--capacity",
+            "asgi.http.*=200",
+            "--capacity",
+            "a=b=3",
         ])
         .unwrap();
+        assert_eq!(c.capacity, [("asgi.http.*".into(), 200), ("a=b".into(), 3)]);
         assert_eq!(c.listen.len(), 2);
         assert_eq!(c.unix_mode, 0o660);
     }

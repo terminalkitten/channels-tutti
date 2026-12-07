@@ -14,6 +14,8 @@
 
 /// Names must be shorter than this (Channels' `MAX_NAME_LENGTH`).
 pub const MAX_NAME_LENGTH: usize = 100;
+/// Longest name on the wire, the layer's prefix included.
+pub const MAX_WIRE_NAME_LENGTH: usize = 255;
 /// Longest process key token, excluding the `!`.
 pub const MAX_PROC_KEY_PREFIX: usize = 90;
 
@@ -25,18 +27,32 @@ fn is_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(is_name_byte)
 }
 
-pub fn is_valid_group(name: &str) -> bool {
-    name.len() < MAX_NAME_LENGTH && is_name(name)
-}
-
-pub fn is_valid_channel(name: &str) -> bool {
-    if name.len() >= MAX_NAME_LENGTH {
-        return false;
-    }
+fn channel_chars(name: &str) -> bool {
     match name.split_once('!') {
         None => is_name(name),
         Some((head, local)) => is_name(head) && local.bytes().all(is_name_byte),
     }
+}
+
+/// Channels' group name rule, as `BaseChannelLayer.require_valid_group_name` checks it.
+pub fn is_valid_group(name: &str) -> bool {
+    name.len() < MAX_NAME_LENGTH && is_name(name)
+}
+
+/// Channels' channel name rule, as `BaseChannelLayer.require_valid_channel_name` checks it.
+pub fn is_valid_channel(name: &str) -> bool {
+    name.len() < MAX_NAME_LENGTH && channel_chars(name)
+}
+
+/// A group name on the wire: Channels' characters, but up to [`MAX_WIRE_NAME_LENGTH`],
+/// since the layer adds its `prefix` to a name Channels already validated.
+pub fn is_valid_wire_group(name: &str) -> bool {
+    name.len() <= MAX_WIRE_NAME_LENGTH && is_name(name)
+}
+
+/// A channel name on the wire; see [`is_valid_wire_group`].
+pub fn is_valid_wire_channel(name: &str) -> bool {
+    name.len() <= MAX_WIRE_NAME_LENGTH && channel_chars(name)
 }
 
 pub fn is_valid_proc_key(key: &str) -> bool {
@@ -88,6 +104,15 @@ mod tests {
         assert!(!is_valid_channel("specific.abc!é"));
         assert!(!is_valid_channel("worker\n"));
         assert!(!is_valid_group("chat\n"));
+    }
+
+    #[test]
+    fn wire_names_allow_a_prefix() {
+        let long = format!("asgi.{}", "x".repeat(99));
+        assert!(!is_valid_channel(&long) && is_valid_wire_channel(&long));
+        assert!(!is_valid_group(&long) && is_valid_wire_group(&long));
+        assert!(!is_valid_wire_channel(&"x".repeat(256)));
+        assert!(!is_valid_wire_group("a!b"));
     }
 
     #[test]

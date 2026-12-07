@@ -293,7 +293,7 @@ async fn invalid_names_are_rejected() {
         ErrorCode::InvalidName
     );
     assert_eq!(
-        c.err(send(2, &"x".repeat(100), b"")).await,
+        c.err(send(2, &"x".repeat(256), b"")).await,
         ErrorCode::InvalidName
     );
     assert_eq!(c.err(recv(3, "specific.a!x")).await, ErrorCode::InvalidName);
@@ -306,7 +306,7 @@ async fn invalid_names_are_rejected() {
         ErrorCode::InvalidName
     );
     assert_eq!(c.err(group_send(6, "", b"")).await, ErrorCode::InvalidName);
-    c.ok(send(7, &"x".repeat(99), b"")).await;
+    c.ok(send(7, &"x".repeat(255), b"")).await;
     b.shutdown().await;
 }
 
@@ -366,6 +366,19 @@ async fn send_to_normal_channel_queues_until_capacity() {
     b.shutdown().await;
 }
 
+#[tokio::test]
+async fn capacity_globs_override_the_default() {
+    let b = broker(&["--default-capacity", "1", "--capacity", "big.*=3"]).await;
+    let mut c = b.client("a!").await;
+    for i in 0..3 {
+        c.ok(send(i, "big.q", b"x")).await;
+    }
+    assert_eq!(c.err(send(3, "big.q", b"x")).await, ErrorCode::ChannelFull);
+    c.ok(send(4, "small", b"x")).await;
+    assert_eq!(c.err(send(5, "small", b"x")).await, ErrorCode::ChannelFull);
+    b.shutdown().await;
+}
+
 // RECV
 
 #[tokio::test]
@@ -380,7 +393,8 @@ async fn recv_skips_expired_messages() {
     })
     .await;
     c.ok(send(2, "q", b"new")).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Expiry rounds up to the next whole second, as in channels_redis.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(c.call(recv(3, "q")).await, result(3, b"new"));
     b.shutdown().await;
 }
@@ -498,7 +512,8 @@ async fn group_memberships_expire() {
     let b = broker(&["--group-expiry", "1"]).await;
     let mut c = b.client("p!").await;
     c.ok(group_add(1, "g", "specific.p!a")).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // 1 s, rounded up to the next whole second as in channels_redis: at most 2 s.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
     c.ok(group_send(2, "g", b"late")).await;
     c.quiet().await;
     b.shutdown().await;

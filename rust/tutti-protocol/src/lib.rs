@@ -5,6 +5,22 @@ mod error;
 mod frame;
 pub mod names;
 
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn expiry_rounds_up_to_a_whole_second() {
+        let before = Instant::now();
+        let deadline = super::expiry_deadline(Duration::from_secs(3));
+        let lives = deadline - before;
+        assert!(
+            lives >= Duration::from_secs(3) && lives <= Duration::from_secs(4),
+            "{lives:?}"
+        );
+    }
+}
+
 pub use codec::{codec, is_too_large};
 pub use error::{DecodeError, ErrorCode};
 pub use frame::{decode, encode, Frame};
@@ -21,6 +37,18 @@ pub const DEFAULT_HEARTBEAT_MS: u32 = 5000;
 pub const DEFAULT_TCP_PORT: u16 = 7100;
 /// Length of the CHALLENGE nonce.
 pub const NONCE_LEN: usize = 32;
+
+/// When a message sent now with this TTL expires: the first whole Unix second at or after
+/// `now + ttl`. channels_redis drops messages whose send time is `<= int(now) - expiry`,
+/// so its messages live until that same boundary; matching it keeps expiry identical.
+pub fn expiry_deadline(ttl: std::time::Duration) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let extra = (wall + ttl.as_secs_f64()).ceil() - wall;
+    now + std::time::Duration::from_secs_f64(extra.max(0.0))
+}
 
 /// GOODBYE reasons.
 pub mod goodbye {

@@ -50,6 +50,7 @@ impl Server {
         Ok(Self {
             state: Arc::new(State::new(Limits {
                 default_capacity: config.default_capacity,
+                capacities: config.capacity.clone(),
                 group_expiry: Duration::from_secs(config.group_expiry),
                 flush_enabled: !config.disable_flush,
             })),

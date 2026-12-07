@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tutti_protocol::names::{is_valid_channel, is_valid_group, is_valid_proc_key};
+use tutti_protocol::names::{
+    is_valid_proc_key, is_valid_wire_channel as is_valid_channel,
+    is_valid_wire_group as is_valid_group,
+};
 use tutti_protocol::{
     codec, decode, encode, goodbye, is_too_large, DecodeError, ErrorCode, Frame,
     MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,

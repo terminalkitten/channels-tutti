@@ -18,8 +18,72 @@ use tutti_protocol::{encode, ErrorCode, Frame};
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub default_capacity: usize,
+    /// `(glob, capacity)` overrides; first match wins.
+    pub capacities: Vec<(String, usize)>,
     pub group_expiry: Duration,
     pub flush_enabled: bool,
+}
+
+impl Limits {
+    /// Capacity of a normal channel, like channels_redis' `get_capacity`.
+    pub fn capacity(&self, channel: &str) -> usize {
+        self.capacities
+            .iter()
+            .find(|(glob, _)| glob_match(glob.as_bytes(), channel.as_bytes()))
+            .map_or(self.default_capacity, |(_, n)| *n)
+    }
+}
+
+/// fnmatch-style glob: `*`, `?`, `[seq]` and `[!seq]` (no ranges), as channels_redis
+/// compiles `channel_capacity` keys with `fnmatch.translate`.
+fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        let step = match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, n));
+                p += 1;
+                continue;
+            }
+            Some(b'?') => Some(1),
+            Some(b'[') => class_match(&pattern[p..], name[n]),
+            Some(c) if *c == name[n] => Some(1),
+            _ => None,
+        };
+        match (step, star) {
+            // `len`: how far the pattern advances (1, or a whole `[...]` class).
+            (Some(len), _) => {
+                p += len;
+                n += 1;
+            }
+            (None, Some((sp, sn))) => {
+                p = sp + 1;
+                n = sn + 1;
+                star = Some((sp, sn + 1));
+            }
+            (None, None) => return false,
+        }
+    }
+    pattern[p..].iter().all(|c| *c == b'*')
+}
+
+/// Matches `[seq]` / `[!seq]` at the start of `pattern` against `c`. Returns the class's
+/// length in the pattern on a match. An unclosed `[` is a literal, as in fnmatch.
+fn class_match(pattern: &[u8], c: u8) -> Option<usize> {
+    let Some(end) = pattern
+        .iter()
+        .skip(2)
+        .position(|b| *b == b']')
+        .map(|i| i + 2)
+    else {
+        return (c == b'[').then_some(1);
+    };
+    let (negate, set) = match pattern[1] {
+        b'!' => (true, &pattern[2..end]),
+        _ => (false, &pattern[1..end]),
+    };
+    (set.contains(&c) != negate).then_some(end + 1)
 }
 
 /// A connected client, shared between its connection task and the state.
@@ -172,17 +236,20 @@ impl State {
             // cancelled); close slow consumers instead if this shows up in practice.
             self.dropped_slow_consumer.fetch_add(1, Ordering::Relaxed);
         }
-        if ch.items.len() >= self.limits.default_capacity {
+        let capacity = self.limits.capacity(channel);
+        if ch.items.len() >= capacity {
             // Expired items still count until removed; drop them before refusing.
             ch.items.retain(|(expires, _)| *expires > now);
-            if ch.items.len() >= self.limits.default_capacity {
+            if ch.items.len() >= capacity {
                 return Err(ErrorCode::ChannelFull);
             }
         }
         // Copy: `payload` is a slice of the connection's read buffer, and keeping it
         // queued would pin that whole buffer in memory.
-        ch.items
-            .push_back((now + ttl, Bytes::copy_from_slice(&payload)));
+        ch.items.push_back((
+            tutti_protocol::expiry_deadline(ttl),
+            Bytes::copy_from_slice(&payload),
+        ));
         Ok(())
     }
 
@@ -208,7 +275,7 @@ impl State {
     }
 
     pub fn group_add(&self, group: &str, channel: &str) {
-        let expires = Instant::now() + self.limits.group_expiry;
+        let expires = tutti_protocol::expiry_deadline(self.limits.group_expiry);
         self.groups
             .entry(group.to_owned())
             .or_default()
@@ -296,7 +363,10 @@ impl State {
     /// Drops expired messages and memberships, and empty queues and groups.
     // ponytail: walks every entry each tick; bound the work per tick if maps get huge.
     pub fn sweep(&self) {
-        let now = Instant::now();
+        self.sweep_at(Instant::now());
+    }
+
+    fn sweep_at(&self, now: Instant) {
         self.channels.retain(|_, ch| {
             ch.items.retain(|(expires, _)| *expires > now);
             !ch.is_idle()
@@ -321,6 +391,7 @@ mod tests {
     fn state(capacity: usize) -> State {
         State::new(Limits {
             default_capacity: capacity,
+            capacities: vec![],
             group_expiry: Duration::from_secs(60),
             flush_enabled: true,
         })
@@ -337,14 +408,11 @@ mod tests {
     fn queue_capacity_and_expiry() {
         let s = state(2);
         s.send("q", MIN, Bytes::from_static(b"1")).unwrap();
-        s.send("q", Duration::ZERO, Bytes::from_static(b"2"))
-            .unwrap();
-        // The expired message makes room.
-        s.send("q", MIN, Bytes::from_static(b"3")).unwrap();
+        s.send("q", MIN, Bytes::from_static(b"2")).unwrap();
         assert_eq!(s.send("q", MIN, Bytes::new()), Err(ErrorCode::ChannelFull));
         let (c, _rx) = conn(&s, "p!");
         assert_eq!(s.recv(&c, 1, "q").unwrap(), "1");
-        assert_eq!(s.recv(&c, 2, "q").unwrap(), "3");
+        assert_eq!(s.recv(&c, 2, "q").unwrap(), "2");
         assert!(s.recv(&c, 3, "q").is_none());
     }
 
@@ -379,9 +447,45 @@ mod tests {
     }
 
     #[test]
+    fn globs_follow_fnmatch() {
+        for (glob, name, want) in [
+            ("asgi.http.*", "asgi.http.request", true),
+            ("asgi.http.*", "asgi.http.", true),
+            ("asgi.http.*", "asgi.websocket", false),
+            ("*", "", true),
+            ("a?c", "abc", true),
+            ("a?c", "ac", false),
+            ("*.req*", "x.y.request", true),
+            ("a*b*c", "aXbYbZc", true),
+            ("a*b*c", "aXbYbZ", false),
+            ("[ab]x", "bx", true),
+            ("[!ab]x", "bx", false),
+            ("[!ab]x", "cx", true),
+            ("[ab", "[ab", true),
+            ("worker", "worker", true),
+            ("worker", "worker2", false),
+        ] {
+            assert_eq!(
+                glob_match(glob.as_bytes(), name.as_bytes()),
+                want,
+                "{glob} {name}"
+            );
+        }
+        let limits = Limits {
+            default_capacity: 1,
+            capacities: vec![("a.*".into(), 5), ("a.b".into(), 9)],
+            group_expiry: MIN,
+            flush_enabled: true,
+        };
+        assert_eq!(limits.capacity("a.b"), 5); // first match wins
+        assert_eq!(limits.capacity("c"), 1);
+    }
+
+    #[test]
     fn sweep_drops_expired() {
         let s = State::new(Limits {
             default_capacity: 10,
+            capacities: vec![],
             group_expiry: Duration::ZERO,
             flush_enabled: true,
         });
@@ -389,6 +493,12 @@ mod tests {
         s.group_add("g", "q");
         assert_eq!(s.sizes(), (0, 1, 1));
         s.sweep();
+        assert_eq!(
+            s.sizes(),
+            (0, 1, 1),
+            "TTL 0 lives until the next whole second"
+        );
+        s.sweep_at(Instant::now() + Duration::from_secs(2));
         assert_eq!(s.sizes(), (0, 0, 0));
     }
 }
