@@ -5,7 +5,8 @@ This file is the single source of truth for the wire protocol. Any protocol chan
 ## 1. Framing
 
 - Every frame is `u32 BE length` followed by `length` bytes of body.
-- Body: one msgpack **array**. Element 0 is the opcode (positive fixint). The remaining elements are fields, in the order listed below.
+- Body: one msgpack **array**. Element 0 is the opcode, an unsigned int (a positive fixint for `0x01`–`0x7f`, a uint 8 for `0x80` and up, which don't fit a fixint). The remaining elements are fields, in the order listed below. The array length must match the field count exactly, and nothing may follow the array.
+- Integer fields may use any msgpack unsigned int encoding whose value fits the field type. Senders use the smallest encoding.
 - Strings are msgpack str (UTF-8). `payload` and `nonce` are msgpack bin.
 - `max_frame_length`: default 1 MiB (configurable on the broker, announced in WELCOME). Oversized frames make the receiver close the connection with GOODBYE `too_large`.
 - `req_id`: a u32 chosen by the client, unique among the client's in-flight requests. It wraps around.
@@ -21,8 +22,8 @@ broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u3
      or  GOODBYE   [0x87, reason:str] and close
 ```
 
-- The broker rejects HELLO if: the version is unsupported (`version`), auth fails (`unauthorized`), `proc_key` is invalid (it must match `^[a-zA-Z0-9._-]{1,90}!$`, giving `bad_proc_key`), or the `proc_key` is already connected (`proc_key_in_use`; the client generates a new key and retries).
-- The client must send HELLO within 5 s of CHALLENGE, or the broker closes the connection.
+- The broker rejects HELLO if: the version is unsupported (`version`), auth fails (`unauthorized`; with no secret configured, a non-empty `auth` also fails), `proc_key` is invalid (it must match `^[a-zA-Z0-9._-]{1,90}!$`, giving `bad_proc_key`), or the `proc_key` is already connected (`proc_key_in_use`; the client generates a new key and retries).
+- The client must send HELLO within 5 s of CHALLENGE, or the broker sends GOODBYE `timeout` and closes. Any other first frame gets GOODBYE `bad_frame`.
 - A connection's `proc_key` is fixed for its lifetime. A client SEND/GROUP_ADD naming a specific channel with a *different* process key is allowed (sending to other processes is normal). Receiving on another process's specific channel isn't possible, because specific channels are only delivered by DELIVER.
 
 ## 3. Client → broker
@@ -50,25 +51,26 @@ broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u3
 | 0x84 | DELIVER | `local_ids:[str], payload` (one payload for all listed local channels of this process) |
 | 0x85 | RECV_RESULT | `req_id, payload` |
 | 0x86 | PONG | `nonce:u64` |
-| 0x87 | GOODBYE | `reason:str` (then the broker closes) |
+| 0x87 | GOODBYE | `reason:str` (then the broker closes): `version`, `unauthorized`, `bad_proc_key`, `proc_key_in_use`, `too_large`, `bad_frame`, `timeout`, `shutdown` |
 
 ERR codes: `1 channel_full`, `2 invalid_name`, `3 too_large`, `4 unauthorized`, `5 bad_frame`, `6 not_supported`, `7 internal`, `8 limit_exceeded`.
 
 ## 5. Semantics
 
-- **Name validation** (both ends, in `protocol::names`): channel and group names must be ASCII, at most 100 characters, and match the Channels rules (`^[a-zA-Z\d\-_.]+(![\da-zA-Z\-_.]*)?$` for channels, no `!` for groups). Port the exact regexes from `channels.layers.BaseChannelLayer` and add a test that compares them against Channels' own validators.
+- **Name validation** (both ends, in `tutti_protocol::names`): channel and group names must be ASCII, shorter than 100 characters (Channels' `MAX_NAME_LENGTH`), and match the Channels rules (`^[a-zA-Z\d\-_.]+(![\da-zA-Z\-_.]*)?$` for channels, no `!` for groups). A test compares them against Channels' own validators. Invalid names get ERR `invalid_name`.
 - **SEND to a specific channel:** the broker looks up the process key. If the process is connected, it pushes `DELIVER([local_id], payload)` into that connection's outbound queue and replies OK. If the process isn't connected, the message goes into the *reconnect grace buffer* for that process key (bounded, TTL = min(ttl, grace), Phase 4). Before Phase 4, the message is dropped and OK is returned. Capacity for specific channels is enforced **in the receiving client** (it drops the oldest message and logs it). This is a documented deviation from channels_redis, which can raise ChannelFull for remote specific channels.
 - **SEND to a normal channel:** if waiters exist, pop the first live waiter and send RECV_RESULT. Otherwise, if `len(queue) >= capacity(channel)`, reply ERR `channel_full`. Otherwise push `(now + ttl, payload)` and reply OK.
-- **RECV:** pop expired messages, then pop the first live message and reply RECV_RESULT. If none is available, register a waiter `(conn, req_id)`. A waiter is removed by RECV_CANCEL, by its connection closing, or after being served.
+- **RECV** (normal channels only; a channel containing `!` gets ERR `invalid_name`): pop expired messages, then pop the first live message and reply RECV_RESULT. If none is available, register a waiter `(conn, req_id)`. A waiter is removed by RECV_CANCEL, by its connection closing, or after being served.
 - **GROUP_ADD:** `groups[group][channel] = now + group_expiry`. Refreshing an existing membership updates its expiry.
 - **GROUP_DISCARD:** removes the membership and drops the group when it's empty.
 - **GROUP_SEND:** drop expired memberships, then bucket the live members. Specific members are grouped by process key, and each connected process gets one `DELIVER(local_ids, payload)`. Disconnected processes go to the grace buffer (Phase 4). Normal members are enqueued as with SEND, but `channel_full` is silently ignored (matching channels_redis). Reply OK after routing.
+- **Shutdown:** on SIGTERM or SIGINT the broker stops accepting, sends GOODBYE `shutdown` to every connection, and waits up to 2 s for them to close.
 - **FLUSH:** clears all queues, groups and waiters (waiters receive ERR `internal` "flushed"). Enabled by default and disableable with `--disable-flush`.
-- **Ordering:** messages from one client to one channel are delivered in send order. There is no ordering guarantee across senders.
-- **Heartbeat:** the client sends PING every `heartbeat_ms` (default 5000). Either side closes the connection after `3 × heartbeat_ms` with no inbound frame. When a connection closes, the broker removes the process from `procs`, drops its waiters, and keeps its specific-channel group memberships until they expire (so a reconnecting process with the same key keeps its groups; see Phase 4).
+- **Ordering:** messages from one client to one channel are delivered in send order. There is no ordering guarantee across senders. Frames a request causes for the sender itself (such as a DELIVER from GROUP_SEND to a group the sender is in) may arrive before that request's OK.
+- **Heartbeat:** the client sends PING every `heartbeat_ms` (default 5000). Either side closes the connection after `3 × heartbeat_ms` with no inbound frame (the broker sends GOODBYE `timeout` first). When a connection closes, the broker removes the process from `procs`, drops its waiters, and keeps its specific-channel group memberships until they expire (so a reconnecting process with the same key keeps its groups; see Phase 4).
 - **Backpressure:** each connection's outbound queue is a bounded `mpsc` (default 10 000 frames). When it's full, the broker drops the DELIVER, increments a `dropped_slow_consumer` metric, and logs a rate-limited warning. That's at-most-once and within the spec.
 
 ## 6. Versioning
 
-`PROTOCOL_VERSION = 1`. The broker accepts versions in `[MIN_SUPPORTED, CURRENT]`. Only add new opcodes with a version bump. Unknown opcodes get ERR `bad_frame` (when they carry a req_id) or GOODBYE `bad_frame`.
+`PROTOCOL_VERSION = 1`. The broker accepts versions in `[MIN_SUPPORTED, CURRENT]`. Only add new opcodes with a version bump. Unknown opcodes get ERR `bad_frame` when element 1 is a u32 (taken as the req_id), and GOODBYE `bad_frame` otherwise. Malformed frames with a known opcode, and broker → client opcodes sent by a client, get GOODBYE `bad_frame`.
 

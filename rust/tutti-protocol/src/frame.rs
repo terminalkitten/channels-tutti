@@ -1,0 +1,640 @@
+//! Frames and their hand-written msgpack encoding (`docs/PROTOCOL.md`).
+
+use bytes::Bytes;
+use rmp::{decode as rd, encode as wr};
+
+use crate::{DecodeError, ErrorCode, NONCE_LEN};
+
+pub mod op {
+    pub const HELLO: u8 = 0x01;
+    pub const SEND: u8 = 0x02;
+    pub const RECV: u8 = 0x03;
+    pub const RECV_CANCEL: u8 = 0x04;
+    pub const GROUP_ADD: u8 = 0x05;
+    pub const GROUP_DISCARD: u8 = 0x06;
+    pub const GROUP_SEND: u8 = 0x07;
+    pub const FLUSH: u8 = 0x08;
+    pub const PING: u8 = 0x09;
+    pub const CHALLENGE: u8 = 0x80;
+    pub const WELCOME: u8 = 0x81;
+    pub const OK: u8 = 0x82;
+    pub const ERR: u8 = 0x83;
+    pub const DELIVER: u8 = 0x84;
+    pub const RECV_RESULT: u8 = 0x85;
+    pub const PONG: u8 = 0x86;
+    pub const GOODBYE: u8 = 0x87;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    // Client → broker
+    Hello {
+        version: u16,
+        proc_key: String,
+        auth: Bytes,
+    },
+    Send {
+        req_id: u32,
+        channel: String,
+        ttl_ms: u32,
+        payload: Bytes,
+    },
+    Recv {
+        req_id: u32,
+        channel: String,
+    },
+    RecvCancel {
+        req_id: u32,
+    },
+    GroupAdd {
+        req_id: u32,
+        group: String,
+        channel: String,
+    },
+    GroupDiscard {
+        req_id: u32,
+        group: String,
+        channel: String,
+    },
+    GroupSend {
+        req_id: u32,
+        group: String,
+        ttl_ms: u32,
+        payload: Bytes,
+    },
+    Flush {
+        req_id: u32,
+    },
+    Ping {
+        nonce: u64,
+    },
+    // Broker → client
+    Challenge {
+        version: u16,
+        nonce: [u8; NONCE_LEN],
+    },
+    Welcome {
+        server_id: String,
+        max_frame_length: u32,
+        heartbeat_ms: u32,
+    },
+    Ok {
+        req_id: u32,
+    },
+    Err {
+        req_id: u32,
+        code: ErrorCode,
+        message: String,
+    },
+    Deliver {
+        local_ids: Vec<String>,
+        payload: Bytes,
+    },
+    RecvResult {
+        req_id: u32,
+        payload: Bytes,
+    },
+    Pong {
+        nonce: u64,
+    },
+    Goodbye {
+        reason: String,
+    },
+}
+
+impl Frame {
+    pub fn opcode(&self) -> u8 {
+        match self {
+            Self::Hello { .. } => op::HELLO,
+            Self::Send { .. } => op::SEND,
+            Self::Recv { .. } => op::RECV,
+            Self::RecvCancel { .. } => op::RECV_CANCEL,
+            Self::GroupAdd { .. } => op::GROUP_ADD,
+            Self::GroupDiscard { .. } => op::GROUP_DISCARD,
+            Self::GroupSend { .. } => op::GROUP_SEND,
+            Self::Flush { .. } => op::FLUSH,
+            Self::Ping { .. } => op::PING,
+            Self::Challenge { .. } => op::CHALLENGE,
+            Self::Welcome { .. } => op::WELCOME,
+            Self::Ok { .. } => op::OK,
+            Self::Err { .. } => op::ERR,
+            Self::Deliver { .. } => op::DELIVER,
+            Self::RecvResult { .. } => op::RECV_RESULT,
+            Self::Pong { .. } => op::PONG,
+            Self::Goodbye { .. } => op::GOODBYE,
+        }
+    }
+}
+
+// Writing to a Vec can't fail; the Results only exist because rmp is generic over writers.
+fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) {
+    r.expect("writing msgpack to a Vec is infallible");
+}
+
+struct W(Vec<u8>);
+
+impl W {
+    fn new(opcode: u8, fields: u32, extra: usize) -> Self {
+        let mut w = Self(Vec::with_capacity(16 + extra));
+        ok(wr::write_array_len(&mut w.0, fields + 1));
+        w.uint(opcode.into());
+        w
+    }
+    fn uint(&mut self, v: u64) -> &mut Self {
+        ok(wr::write_uint(&mut self.0, v));
+        self
+    }
+    fn str(&mut self, s: &str) -> &mut Self {
+        ok(wr::write_str(&mut self.0, s));
+        self
+    }
+    fn bin(&mut self, b: &[u8]) -> &mut Self {
+        ok(wr::write_bin(&mut self.0, b));
+        self
+    }
+}
+
+/// Encodes a frame body (without the length prefix).
+pub fn encode(frame: &Frame) -> Bytes {
+    let fields = |n| W::new(frame.opcode(), n, 0);
+    let w = match frame {
+        Frame::Hello {
+            version,
+            proc_key,
+            auth,
+        } => {
+            let mut w = W::new(op::HELLO, 3, proc_key.len() + auth.len());
+            w.uint((*version).into()).str(proc_key).bin(auth);
+            w
+        }
+        Frame::Send {
+            req_id,
+            channel,
+            ttl_ms,
+            payload,
+        } => {
+            let mut w = W::new(op::SEND, 4, channel.len() + payload.len());
+            w.uint((*req_id).into())
+                .str(channel)
+                .uint((*ttl_ms).into())
+                .bin(payload);
+            w
+        }
+        Frame::Recv { req_id, channel } => {
+            let mut w = fields(2);
+            w.uint((*req_id).into()).str(channel);
+            w
+        }
+        Frame::RecvCancel { req_id } | Frame::Flush { req_id } | Frame::Ok { req_id } => {
+            let mut w = fields(1);
+            w.uint((*req_id).into());
+            w
+        }
+        Frame::GroupAdd {
+            req_id,
+            group,
+            channel,
+        }
+        | Frame::GroupDiscard {
+            req_id,
+            group,
+            channel,
+        } => {
+            let mut w = fields(3);
+            w.uint((*req_id).into()).str(group).str(channel);
+            w
+        }
+        Frame::GroupSend {
+            req_id,
+            group,
+            ttl_ms,
+            payload,
+        } => {
+            let mut w = W::new(op::GROUP_SEND, 4, group.len() + payload.len());
+            w.uint((*req_id).into())
+                .str(group)
+                .uint((*ttl_ms).into())
+                .bin(payload);
+            w
+        }
+        Frame::Ping { nonce } | Frame::Pong { nonce } => {
+            let mut w = fields(1);
+            w.uint(*nonce);
+            w
+        }
+        Frame::Challenge { version, nonce } => {
+            let mut w = W::new(op::CHALLENGE, 2, NONCE_LEN);
+            w.uint((*version).into()).bin(nonce);
+            w
+        }
+        Frame::Welcome {
+            server_id,
+            max_frame_length,
+            heartbeat_ms,
+        } => {
+            let mut w = fields(3);
+            w.str(server_id)
+                .uint((*max_frame_length).into())
+                .uint((*heartbeat_ms).into());
+            w
+        }
+        Frame::Err {
+            req_id,
+            code,
+            message,
+        } => {
+            let mut w = fields(3);
+            w.uint((*req_id).into()).uint(*code as u64).str(message);
+            w
+        }
+        Frame::Deliver { local_ids, payload } => {
+            let ids_len: usize = local_ids.iter().map(|id| id.len() + 2).sum();
+            let mut w = W::new(op::DELIVER, 2, ids_len + payload.len());
+            ok(wr::write_array_len(&mut w.0, len_u32(local_ids.len())));
+            for id in local_ids {
+                w.str(id);
+            }
+            w.bin(payload);
+            w
+        }
+        Frame::RecvResult { req_id, payload } => {
+            let mut w = W::new(op::RECV_RESULT, 2, payload.len());
+            w.uint((*req_id).into()).bin(payload);
+            w
+        }
+        Frame::Goodbye { reason } => {
+            let mut w = fields(1);
+            w.str(reason);
+            w
+        }
+    };
+    Bytes::from(w.0)
+}
+
+fn len_u32(n: usize) -> u32 {
+    u32::try_from(n).expect("lengths are bounded by max_frame_length")
+}
+
+/// Reads fields from a frame body. Byte fields are zero-copy slices of the body.
+struct R<'a> {
+    body: &'a Bytes,
+    rest: &'a [u8],
+}
+
+const TRUNCATED: DecodeError = DecodeError::Malformed("truncated or wrong type");
+
+impl<'a> R<'a> {
+    /// Any msgpack unsigned int that fits `T`, whatever width the sender picked.
+    fn int<T: TryFrom<u64>>(&mut self) -> Result<T, DecodeError> {
+        let v: u64 = rd::read_int(&mut self.rest).map_err(|_| TRUNCATED)?;
+        T::try_from(v).map_err(|_| DecodeError::Malformed("integer out of range"))
+    }
+    fn take(&mut self, len: u32) -> Result<&'a [u8], DecodeError> {
+        let len = len as usize;
+        if self.rest.len() < len {
+            return Err(TRUNCATED);
+        }
+        let (head, tail) = self.rest.split_at(len);
+        self.rest = tail;
+        Ok(head)
+    }
+    fn str(&mut self) -> Result<String, DecodeError> {
+        let len = rd::read_str_len(&mut self.rest).map_err(|_| TRUNCATED)?;
+        let raw = self.take(len)?;
+        String::from_utf8(raw.to_vec()).map_err(|_| DecodeError::Malformed("invalid UTF-8"))
+    }
+    fn bin(&mut self) -> Result<Bytes, DecodeError> {
+        let len = rd::read_bin_len(&mut self.rest).map_err(|_| TRUNCATED)?;
+        let start = self.body.len() - self.rest.len();
+        self.take(len)?;
+        Ok(self.body.slice(start..start + len as usize))
+    }
+}
+
+/// Decodes a frame body (without the length prefix).
+pub fn decode(body: &Bytes) -> Result<Frame, DecodeError> {
+    let mut r = R { body, rest: body };
+    let len =
+        rd::read_array_len(&mut r.rest).map_err(|_| DecodeError::Malformed("not an array"))?;
+    if len == 0 {
+        return Err(DecodeError::Malformed("empty array"));
+    }
+    let opcode: u64 = r.int().map_err(|_| DecodeError::Malformed("bad opcode"))?;
+    let fields = len - 1;
+    let expect = |n: u32| {
+        if fields == n {
+            Ok(())
+        } else {
+            Err(DecodeError::Malformed("wrong field count"))
+        }
+    };
+    let frame = match u8::try_from(opcode).unwrap_or(0) {
+        op::HELLO => {
+            expect(3)?;
+            Frame::Hello {
+                version: r.int()?,
+                proc_key: r.str()?,
+                auth: r.bin()?,
+            }
+        }
+        op::SEND => {
+            expect(4)?;
+            Frame::Send {
+                req_id: r.int()?,
+                channel: r.str()?,
+                ttl_ms: r.int()?,
+                payload: r.bin()?,
+            }
+        }
+        op::RECV => {
+            expect(2)?;
+            Frame::Recv {
+                req_id: r.int()?,
+                channel: r.str()?,
+            }
+        }
+        op::RECV_CANCEL => {
+            expect(1)?;
+            Frame::RecvCancel { req_id: r.int()? }
+        }
+        op::GROUP_ADD => {
+            expect(3)?;
+            Frame::GroupAdd {
+                req_id: r.int()?,
+                group: r.str()?,
+                channel: r.str()?,
+            }
+        }
+        op::GROUP_DISCARD => {
+            expect(3)?;
+            Frame::GroupDiscard {
+                req_id: r.int()?,
+                group: r.str()?,
+                channel: r.str()?,
+            }
+        }
+        op::GROUP_SEND => {
+            expect(4)?;
+            Frame::GroupSend {
+                req_id: r.int()?,
+                group: r.str()?,
+                ttl_ms: r.int()?,
+                payload: r.bin()?,
+            }
+        }
+        op::FLUSH => {
+            expect(1)?;
+            Frame::Flush { req_id: r.int()? }
+        }
+        op::PING => {
+            expect(1)?;
+            Frame::Ping { nonce: r.int()? }
+        }
+        op::CHALLENGE => {
+            expect(2)?;
+            let version = r.int()?;
+            let nonce = r.bin()?;
+            let nonce = nonce[..]
+                .try_into()
+                .map_err(|_| DecodeError::Malformed("nonce must be 32 bytes"))?;
+            Frame::Challenge { version, nonce }
+        }
+        op::WELCOME => {
+            expect(3)?;
+            Frame::Welcome {
+                server_id: r.str()?,
+                max_frame_length: r.int()?,
+                heartbeat_ms: r.int()?,
+            }
+        }
+        op::OK => {
+            expect(1)?;
+            Frame::Ok { req_id: r.int()? }
+        }
+        op::ERR => {
+            expect(3)?;
+            let req_id = r.int()?;
+            let code =
+                ErrorCode::from_u8(r.int()?).ok_or(DecodeError::Malformed("unknown error code"))?;
+            Frame::Err {
+                req_id,
+                code,
+                message: r.str()?,
+            }
+        }
+        op::DELIVER => {
+            expect(2)?;
+            let n = rd::read_array_len(&mut r.rest).map_err(|_| TRUNCATED)?;
+            // Each id takes at least one byte, so this never over-allocates on a hostile length.
+            let mut local_ids = Vec::with_capacity((n as usize).min(r.rest.len()));
+            for _ in 0..n {
+                local_ids.push(r.str()?);
+            }
+            Frame::Deliver {
+                local_ids,
+                payload: r.bin()?,
+            }
+        }
+        op::RECV_RESULT => {
+            expect(2)?;
+            Frame::RecvResult {
+                req_id: r.int()?,
+                payload: r.bin()?,
+            }
+        }
+        op::PONG => {
+            expect(1)?;
+            Frame::Pong { nonce: r.int()? }
+        }
+        op::GOODBYE => {
+            expect(1)?;
+            Frame::Goodbye { reason: r.str()? }
+        }
+        _ => {
+            let req_id = if fields >= 1 { r.int().ok() } else { None };
+            return Err(DecodeError::UnknownOpcode { opcode, req_id });
+        }
+    };
+    if !r.rest.is_empty() {
+        return Err(DecodeError::Malformed("trailing bytes"));
+    }
+    Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn roundtrip(frame: Frame) {
+        let body = encode(&frame);
+        assert_eq!(decode(&body), Ok(frame));
+    }
+
+    #[test]
+    fn opcode_0x80_and_up_is_a_uint8() {
+        // 0x80+ doesn't fit a positive fixint, so it's encoded as uint8 (0xcc).
+        let body = encode(&Frame::Ok { req_id: 7 });
+        assert_eq!(&body[..], &[0x92, 0xcc, 0x82, 0x07]);
+        let body = encode(&Frame::Flush { req_id: 7 });
+        assert_eq!(&body[..], &[0x92, 0x08, 0x07]);
+    }
+
+    #[test]
+    fn payload_is_a_zero_copy_slice() {
+        let body = encode(&Frame::RecvResult {
+            req_id: 1,
+            payload: Bytes::from_static(b"abc"),
+        });
+        let Ok(Frame::RecvResult { payload, .. }) = decode(&body) else {
+            panic!()
+        };
+        assert_eq!(payload.as_ptr(), body[body.len() - 3..].as_ptr());
+    }
+
+    #[test]
+    fn rejects_malformed() {
+        let cases: &[&[u8]] = &[
+            &[],                       // nothing
+            &[0x90],                   // empty array
+            &[0x91, 0xa1, b'x'],       // opcode is a string
+            &[0x92, 0x08],             // truncated
+            &[0x93, 0x08, 0x01, 0x02], // too many fields
+            &[0x92, 0x08, 0x01, 0xc0], // trailing bytes
+            &[0x92, 0x08, 0xa1, b'x'], // req_id is a string
+        ];
+        for case in cases {
+            let body = Bytes::copy_from_slice(case);
+            assert!(
+                matches!(decode(&body), Err(DecodeError::Malformed(_))),
+                "{case:x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_opcode_keeps_req_id() {
+        let body = Bytes::from_static(&[0x93, 0x7f, 0x2a, 0xc0]);
+        assert_eq!(
+            decode(&body),
+            Err(DecodeError::UnknownOpcode {
+                opcode: 0x7f,
+                req_id: Some(42)
+            })
+        );
+        let body = Bytes::from_static(&[0x91, 0x7f]);
+        assert_eq!(
+            decode(&body),
+            Err(DecodeError::UnknownOpcode {
+                opcode: 0x7f,
+                req_id: None
+            })
+        );
+    }
+
+    #[test]
+    fn challenge_nonce_length_is_checked() {
+        let mut w = W::new(op::CHALLENGE, 2, 0);
+        w.uint(1).bin(&[0; 31]);
+        assert!(decode(&Bytes::from(w.0)).is_err());
+    }
+
+    fn name() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9._!-]{0,40}"
+    }
+    fn bytes() -> impl Strategy<Value = Bytes> {
+        proptest::collection::vec(any::<u8>(), 0..256).prop_map(Bytes::from)
+    }
+    fn code() -> impl Strategy<Value = ErrorCode> {
+        (1u8..=8).prop_map(|c| ErrorCode::from_u8(c).expect("1..=8 are valid"))
+    }
+
+    fn frame() -> impl Strategy<Value = Frame> {
+        prop_oneof![
+            (any::<u16>(), name(), bytes()).prop_map(|(version, proc_key, auth)| Frame::Hello {
+                version,
+                proc_key,
+                auth
+            }),
+            (any::<u32>(), name(), any::<u32>(), bytes()).prop_map(
+                |(req_id, channel, ttl_ms, payload)| {
+                    Frame::Send {
+                        req_id,
+                        channel,
+                        ttl_ms,
+                        payload,
+                    }
+                }
+            ),
+            (any::<u32>(), name()).prop_map(|(req_id, channel)| Frame::Recv { req_id, channel }),
+            any::<u32>().prop_map(|req_id| Frame::RecvCancel { req_id }),
+            (any::<u32>(), name(), name()).prop_map(|(req_id, group, channel)| Frame::GroupAdd {
+                req_id,
+                group,
+                channel
+            }),
+            (any::<u32>(), name(), name()).prop_map(|(req_id, group, channel)| {
+                Frame::GroupDiscard {
+                    req_id,
+                    group,
+                    channel,
+                }
+            }),
+            (any::<u32>(), name(), any::<u32>(), bytes()).prop_map(
+                |(req_id, group, ttl_ms, payload)| {
+                    Frame::GroupSend {
+                        req_id,
+                        group,
+                        ttl_ms,
+                        payload,
+                    }
+                }
+            ),
+            any::<u32>().prop_map(|req_id| Frame::Flush { req_id }),
+            any::<u64>().prop_map(|nonce| Frame::Ping { nonce }),
+            (any::<u16>(), any::<[u8; NONCE_LEN]>())
+                .prop_map(|(version, nonce)| Frame::Challenge { version, nonce }),
+            (name(), any::<u32>(), any::<u32>()).prop_map(
+                |(server_id, max_frame_length, heartbeat_ms)| {
+                    Frame::Welcome {
+                        server_id,
+                        max_frame_length,
+                        heartbeat_ms,
+                    }
+                }
+            ),
+            any::<u32>().prop_map(|req_id| Frame::Ok { req_id }),
+            (any::<u32>(), code(), ".{0,40}").prop_map(|(req_id, code, message)| Frame::Err {
+                req_id,
+                code,
+                message
+            }),
+            (proptest::collection::vec(name(), 0..20), bytes())
+                .prop_map(|(local_ids, payload)| Frame::Deliver { local_ids, payload }),
+            (any::<u32>(), bytes())
+                .prop_map(|(req_id, payload)| Frame::RecvResult { req_id, payload }),
+            any::<u64>().prop_map(|nonce| Frame::Pong { nonce }),
+            ".{0,40}".prop_map(|reason| Frame::Goodbye { reason }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn encode_decode_identity(f in frame()) {
+            roundtrip(f);
+        }
+
+        #[test]
+        fn random_bytes_never_panic(raw in proptest::collection::vec(any::<u8>(), 0..512)) {
+            let _ = decode(&Bytes::from(raw));
+        }
+
+        #[test]
+        fn mutated_frames_never_panic(f in frame(), idx in any::<usize>(), byte in any::<u8>()) {
+            let mut raw = encode(&f).to_vec();
+            let i = idx % raw.len();
+            raw[i] = byte;
+            let _ = decode(&Bytes::from(raw));
+        }
+    }
+}
