@@ -13,13 +13,6 @@ def test_layer_accepts_config():
     assert layer.extensions == ["groups", "flush"]
 
 
-def test_secret_isnt_supported_yet(tmp_path):
-    secret = tmp_path / "secret"
-    secret.write_text("s3cret\n")
-    with pytest.raises(NotImplementedError):
-        TuttiLayer(hosts=["unix:///tmp/x.sock"], secret_file=str(secret))
-
-
 def test_prefix_must_be_a_str():
     with pytest.raises(TypeError):
         TuttiLayer(prefix=b"asgi")  # ty: ignore[invalid-argument-type]

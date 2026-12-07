@@ -32,8 +32,6 @@ class TuttiLayer(BaseChannelLayer):
         group_expiry: int = 86400,
         capacity: int = 100,
         channel_capacity: dict[Any, int] | None = None,
-        secret: bytes | str | None = None,
-        secret_file: str | None = None,
         tls: dict[str, str] | None = None,
         connect_timeout: float = 5.0,
     ) -> None:
@@ -43,12 +41,8 @@ class TuttiLayer(BaseChannelLayer):
         self.hosts = [hosts] if isinstance(hosts, str) else list(hosts)
         self.prefix = prefix
         self.group_expiry = group_expiry
-        if secret_file is not None:
-            with open(secret_file, "rb") as f:
-                secret = f.read().strip()
         self._client = Client(
             self.hosts,
-            secret=secret.encode() if isinstance(secret, str) else secret,
             tls=tls,
             expiry=float(expiry),
             local_capacity=capacity,

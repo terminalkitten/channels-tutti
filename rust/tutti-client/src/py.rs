@@ -116,13 +116,12 @@ fn seconds(name: &str, value: f64) -> PyResult<Duration> {
 impl Client {
     #[new]
     #[pyo3(signature = (
-        hosts, *, secret=None, tls=None, expiry=60.0, local_capacity=100,
+        hosts, *, tls=None, expiry=60.0, local_capacity=100,
         connect_timeout=5.0, heartbeat_ms=None, worker_threads=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         hosts: Vec<String>,
-        secret: Option<Bound<'_, PyAny>>,
         tls: Option<Bound<'_, PyAny>>,
         expiry: f64,
         local_capacity: usize,
@@ -130,11 +129,6 @@ impl Client {
         heartbeat_ms: Option<u32>,
         worker_threads: Option<usize>,
     ) -> PyResult<Self> {
-        if secret.is_some() {
-            return Err(PyNotImplementedError::new_err(
-                "shared-secret auth isn't supported yet",
-            ));
-        }
         if tls.is_some() {
             return Err(PyNotImplementedError::new_err("TLS isn't supported yet"));
         }

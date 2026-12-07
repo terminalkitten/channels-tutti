@@ -21,7 +21,7 @@ tutti-broker --listen unix:///run/tutti.sock
 CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_tutti.TuttiLayer",
-        "CONFIG": {"hosts": ["unix:///run/tutti.sock"], "secret_file": "/run/secrets/tutti"},
+        "CONFIG": {"hosts": ["unix:///run/tutti.sock"]},
     }
 }
 ```

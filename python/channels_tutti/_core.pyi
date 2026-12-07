@@ -10,7 +10,6 @@ class Client:
         self,
         hosts: list[str],
         *,
-        secret: bytes | None = None,
         tls: dict[str, str] | None = None,
         expiry: float = 60.0,
         local_capacity: int = 100,
