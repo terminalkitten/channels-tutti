@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client reconnects with backoff after the broker restarts or the connection
   drops: waiting receives are re-issued, and groups of its own channels are re-added
   after a broker restart. `stats()` reports `connects`.
+- Cancelling a `receive` never loses a message, even if it had already arrived.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 

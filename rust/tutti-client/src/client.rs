@@ -428,6 +428,24 @@ impl Client {
         }
     }
 
+    /// Puts a received message back at the front of its channel, for a caller that went
+    /// away right as it arrived: the next `receive` gets it.
+    pub fn put_back(&self, channel: &str, payload: Bytes) {
+        match self.local_id(channel) {
+            Some(local) => {
+                let mut q = self.local.entry(local.to_owned()).or_default();
+                let expires = tutti_protocol::expiry_deadline(self.cfg.expiry);
+                q.items.push_front((expires, payload));
+                q.notify.notify_one();
+            }
+            None => self
+                .returned
+                .entry(channel.to_owned())
+                .or_default()
+                .push_front(payload),
+        }
+    }
+
     fn keep_returned(&self, channel: String, payload: Bytes) {
         self.returned.entry(channel).or_default().push_back(payload);
     }

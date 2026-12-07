@@ -44,19 +44,6 @@ impl Client {
     }
 }
 
-/// A received message, decoded into a dict once the GIL is held.
-struct Message(Bytes);
-
-impl<'py> IntoPyObject<'py> for Message {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        convert::decode(py, &self.0)
-    }
-}
-
 /// Encodes a message dict to msgpack, as channels_redis' serializer does (see `convert`).
 fn encode_message(message: &Bound<'_, PyAny>) -> PyResult<Bytes> {
     if !message.is_instance_of::<PyDict>() {
@@ -84,6 +71,69 @@ fn to_py(err: Error) -> PyErr {
         Error::Broker(code, msg) => {
             PyRuntimeError::new_err(format!("broker error {code:?}: {msg}"))
         }
+    }
+}
+
+/// Runs on the event loop with a receive's result: completes the future, or puts the
+/// message back if the future was cancelled meanwhile (or never runs: see Drop).
+#[pyclass(frozen)]
+struct Landing {
+    core: Arc<client::Client>,
+    channel: String,
+    future: Py<PyAny>,
+    result: Mutex<Option<Result<Bytes, Error>>>,
+}
+
+impl Landing {
+    fn take(&self) -> Option<Result<Bytes, Error>> {
+        self.result
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+#[pymethods]
+impl Landing {
+    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        let Some(result) = self.take() else {
+            return Ok(());
+        };
+        let future = self.future.bind(py);
+        if future.call_method0("done")?.is_truthy()? {
+            if let Ok(payload) = result {
+                self.core.put_back(&self.channel, payload);
+            }
+            return Ok(());
+        }
+        match result.map_err(to_py).and_then(|p| convert::decode(py, &p)) {
+            Ok(message) => future.call_method1("set_result", (message,))?,
+            Err(e) => future.call_method1("set_exception", (e.into_value(py),))?,
+        };
+        Ok(())
+    }
+}
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        if let Some(Ok(payload)) = self.take() {
+            self.core.put_back(&self.channel, payload);
+        }
+    }
+}
+
+/// A done-callback: cancelling the Python future stops the receive (and its guard
+/// cancels the RECV at the broker).
+#[pyclass(frozen)]
+struct AbortOnCancel(tokio::task::AbortHandle);
+
+#[pymethods]
+impl AbortOnCancel {
+    fn __call__(&self, future: &Bound<'_, PyAny>) -> PyResult<()> {
+        if future.call_method0("cancelled")?.is_truthy()? {
+            self.0.abort();
+        }
+        Ok(())
     }
 }
 
@@ -183,12 +233,35 @@ impl Client {
         })
     }
 
+    /// Not `future_into_py`: if the awaiting task is cancelled after the message left
+    /// the broker but before Python saw it, `future_into_py` drops the result. Here the
+    /// message goes back to the front of its channel instead.
     fn receive<'py>(&self, py: Python<'py>, channel: String) -> PyResult<Bound<'py, PyAny>> {
         check_channel(&channel)?;
         let core = self.core();
-        future_into_py::<ProcRuntime, _, _>(py, async move {
-            core.receive(channel).await.map(Message).map_err(to_py)
-        })
+        let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
+        let future = event_loop.call_method0("create_future")?;
+        let (fut, ev) = (future.clone().unbind(), event_loop.unbind());
+        let task = runtime::handle().spawn(async move {
+            let result = core.receive(channel.clone()).await;
+            Python::attach(|py| {
+                let landing = Landing {
+                    core: core.clone(),
+                    channel: channel.clone(),
+                    future: fut,
+                    result: Mutex::new(Some(result)),
+                };
+                if ev
+                    .call_method1(py, "call_soon_threadsafe", (landing,))
+                    .is_err()
+                {
+                    // The loop is closed; `landing` was dropped unrun. Nothing to put
+                    // back: its Drop does that.
+                }
+            });
+        });
+        future.call_method1("add_done_callback", (AbortOnCancel(task.abort_handle()),))?;
+        Ok(future)
     }
 
     fn group_add<'py>(
