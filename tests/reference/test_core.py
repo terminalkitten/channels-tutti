@@ -1,4 +1,4 @@
-# Ported from channels_redis: tests/test_core.py at commit 84986055bbaaafd46a826ab750b28e9773c6da4d
+# Ported from channels_redis tests/test_core.py, commit 84986055bbaaafd46a826ab750b28e9773c6da4d
 # (tag 4.3.0, https://github.com/django/channels_redis). See tests/reference/UPSTREAM.md.
 #
 # Copyright (c) Django Software Foundation and individual contributors.
@@ -36,15 +36,16 @@
 
 import asyncio
 import random
+import sys
 
 import pytest
 from asgiref.sync import async_to_sync
 from channels.exceptions import ChannelFull
 
-try:
-    import async_timeout
-except ImportError:  # redis-py only pulls in async-timeout below Python 3.11.3
+if sys.version_info >= (3, 11):
     import asyncio as async_timeout
+else:  # upstream's dependency; redis-py installs it below Python 3.11.3
+    import async_timeout  # ty: ignore[import-not-found]
 
 
 async def send_three_messages_with_delay(channel_name, channel_layer, delay):
@@ -418,7 +419,7 @@ async def test_receive_cancel(make_layer):
         task.cancel()
         delay += 0.0001
 
-        try:
+        try:  # noqa: SIM105
             await asyncio.wait_for(task, None)
         except asyncio.CancelledError:
             pass

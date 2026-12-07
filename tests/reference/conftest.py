@@ -19,7 +19,6 @@ from typing import Any
 
 import pytest
 import redis
-from channels.layers import BaseChannelLayer
 from channels_redis.core import RedisChannelLayer
 from channels_redis.pubsub import RedisPubSubChannelLayer
 
@@ -108,7 +107,7 @@ def make_layer(request: pytest.FixtureRequest, backend: str) -> Iterator[LayerFa
     layer_class = RedisPubSubChannelLayer if backend == "redis-pubsub" else RedisChannelLayer
     prefixes = {"asgi"}
 
-    def factory(**kwargs: Any) -> BaseChannelLayer:
+    def factory(**kwargs: Any) -> RedisChannelLayer | RedisPubSubChannelLayer:
         prefixes.add(kwargs.get("prefix", "asgi"))
         return layer_class(hosts=[REDIS_URL], **kwargs)
 
