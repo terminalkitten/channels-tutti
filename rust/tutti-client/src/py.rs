@@ -159,10 +159,13 @@ impl Client {
     }
 
     #[pyo3(signature = (prefix = "specific"))]
-    fn new_channel(&self, prefix: &str) -> PyResult<String> {
-        let name = self.core().new_channel(prefix);
-        check_channel(&name)?;
-        Ok(name)
+    fn new_channel<'py>(&self, py: Python<'py>, prefix: &str) -> PyResult<Bound<'py, PyAny>> {
+        let core = self.core();
+        check_channel(&core.channel_name(prefix))?;
+        let prefix = prefix.to_owned();
+        future_into_py::<ProcRuntime, _, _>(py, async move {
+            core.new_channel(&prefix).await.map_err(to_py)
+        })
     }
 
     fn send<'py>(
@@ -260,6 +263,12 @@ impl Client {
             "local_dropped",
             core.stats
                 .local_dropped
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )?;
+        stats.set_item(
+            "connects",
+            core.stats
+                .connects
                 .load(std::sync::atomic::Ordering::Relaxed),
         )?;
         stats.set_item(

@@ -91,7 +91,7 @@ class TuttiLayer(BaseChannelLayer):
         return await self._client.receive(self._wire(channel))
 
     async def new_channel(self, prefix: str = "specific") -> str:
-        return self._client.new_channel(prefix)
+        return await self._client.new_channel(prefix)
 
     async def group_add(self, group: str, channel: str) -> None:
         self.require_valid_group_name(group)

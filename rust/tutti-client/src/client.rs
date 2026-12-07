@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -21,6 +21,8 @@ use tutti_protocol::{
 
 const OUTBOUND_CAPACITY: usize = 10_000;
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
+const BACKOFF_BASE: Duration = Duration::from_millis(50);
+const BACKOFF_MAX: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -76,23 +78,31 @@ struct LocalQueue {
 
 #[derive(Debug, Clone)]
 enum State {
-    Connecting,
+    /// Not connected yet, or reconnecting; holds why the last attempt failed.
+    Connecting(Option<String>),
     Up,
-    Down(String),
+    /// `close()` was called.
+    Closed,
 }
 
 #[derive(Debug, Default)]
 pub struct Stats {
     pub local_dropped: AtomicU64,
     pub delivered: AtomicU64,
+    /// Successful handshakes: 1 after the first connect, +1 per reconnect.
+    pub connects: AtomicU64,
 }
 
 pub struct Client {
     cfg: Config,
     /// Our process token; our process key is `{token}!`.
     token: String,
-    out: mpsc::Sender<Bytes>,
+    /// Frames for the broker, tagged with the connection generation they were made for.
+    out: mpsc::Sender<(u64, Bytes)>,
     state: watch::Receiver<State>,
+    /// Bumped each time a connection ends. Frames and pending requests of an older
+    /// generation belong to a connection that's gone: the broker never saw them.
+    generation: AtomicU64,
     next_req: AtomicU32,
     pending: DashMap<u32, Pending>,
     /// RECVs whose caller went away: req_id → channel, until the broker confirms RECV_CANCEL.
@@ -100,6 +110,8 @@ pub struct Client {
     /// RECV results that arrived for a caller that had gone away, served to the next receive.
     returned: DashMap<String, VecDeque<Bytes>>,
     local: DashMap<String, LocalQueue>,
+    /// Groups our own specific channels joined, re-added when the broker restarts.
+    memberships: DashSet<(String, String)>,
     pub stats: Stats,
     /// Stops the connection task.
     shutdown: CancellationToken,
@@ -116,18 +128,20 @@ impl Client {
     /// tokio runtime.
     pub fn start(cfg: Config) -> Arc<Self> {
         let (out, out_rx) = mpsc::channel(OUTBOUND_CAPACITY);
-        let (state_tx, state) = watch::channel(State::Connecting);
+        let (state_tx, state) = watch::channel(State::Connecting(None));
         let client = Arc::new(Self {
             cfg,
             // Same shape as channels_redis' client_prefix: uuid4().hex.
             token: random_hex(16),
             out,
             state,
+            generation: AtomicU64::new(0),
             next_req: AtomicU32::new(1),
             pending: DashMap::new(),
             cancelled: DashMap::new(),
             returned: DashMap::new(),
             local: DashMap::new(),
+            memberships: DashSet::new(),
             stats: Stats::default(),
             shutdown: CancellationToken::new(),
         });
@@ -137,8 +151,15 @@ impl Client {
     }
 
     /// `f"{prefix}.{token}!{uuid hex}"`, as channels_redis names specific channels.
-    pub fn new_channel(&self, prefix: &str) -> String {
+    pub fn channel_name(&self, prefix: &str) -> String {
         format!("{prefix}.{}!{}", self.token, random_hex(16))
+    }
+
+    /// A new specific channel, once the broker knows this process: a message sent to it
+    /// before then would have nowhere to go.
+    pub async fn new_channel(&self, prefix: &str) -> Result<String> {
+        self.wait_up().await?;
+        Ok(self.channel_name(prefix))
     }
 
     pub fn proc_key(&self) -> String {
@@ -156,21 +177,27 @@ impl Client {
         self.shutdown.cancel();
     }
 
+    /// Waits for a connection, for up to `connect_timeout`.
     async fn wait_up(&self) -> Result<()> {
         let mut state = self.state.clone();
         let wait = async move {
             state
-                .wait_for(|s| !matches!(s, State::Connecting))
+                .wait_for(|s| !matches!(s, State::Connecting(_)))
                 .await
                 .map(|s| s.clone())
         };
         match timeout(self.cfg.connect_timeout, wait).await {
-            Err(_) => Err(Error::Connection(format!(
-                "can't reach the broker at {}",
-                self.cfg.host
-            ))),
-            Ok(Err(_)) => Err(Error::Connection("client closed".into())),
-            Ok(Ok(State::Down(why))) => Err(Error::Connection(why)),
+            Err(_) => {
+                let why = match &*self.state.borrow() {
+                    State::Connecting(Some(why)) => format!(": {why}"),
+                    _ => String::new(),
+                };
+                Err(Error::Connection(format!(
+                    "can't reach the broker at {}{why}",
+                    self.cfg.host
+                )))
+            }
+            Ok(Err(_) | Ok(State::Closed)) => Err(Error::Connection("client closed".into())),
             Ok(Ok(_)) => Ok(()),
         }
     }
@@ -186,27 +213,52 @@ impl Client {
 
     /// Sends a request and waits for its reply. Cancellation-safe: if the caller drops
     /// the future, the pending entry is removed, and a RECV is cancelled at the broker.
+    ///
+    /// If the connection drops first, a RECV is sent again on the next connection (no
+    /// message was taken for it); anything else fails with a connection error, since the
+    /// broker may or may not have acted on it.
     async fn request(
         &self,
         recv_channel: Option<String>,
-        frame: impl FnOnce(u32) -> Frame,
+        frame: impl Fn(u32) -> Frame,
     ) -> Result<Reply> {
-        self.wait_up().await?;
-        let req_id = self.alloc_req_id();
-        let (tx, rx) = oneshot::channel();
-        self.pending.insert(req_id, Pending { tx, recv_channel });
-        let guard = PendingGuard {
-            client: self,
-            req_id,
-        };
-        if self.out.send(encode(&frame(req_id))).await.is_err() {
-            return Err(Error::Connection("connection closed".into()));
+        loop {
+            self.wait_up().await?;
+            let generation = self.generation.load(Ordering::SeqCst);
+            let req_id = self.alloc_req_id();
+            let (tx, rx) = oneshot::channel();
+            self.pending.insert(
+                req_id,
+                Pending {
+                    tx,
+                    recv_channel: recv_channel.clone(),
+                },
+            );
+            let guard = PendingGuard {
+                client: self,
+                req_id,
+                generation,
+            };
+            if self.generation.load(Ordering::SeqCst) != generation {
+                continue; // the connection dropped meanwhile; the guard cleans up
+            }
+            if self
+                .out
+                .send((generation, encode(&frame(req_id))))
+                .await
+                .is_err()
+            {
+                return Err(Error::Connection("client closed".into()));
+            }
+            if let Ok(reply) = rx.await {
+                std::mem::forget(guard);
+                return Ok(reply);
+            }
+            // The connection dropped: `fail_pending` removed our entry.
+            if recv_channel.is_none() {
+                return Err(Error::Connection("connection lost".into()));
+            }
         }
-        let reply = rx
-            .await
-            .map_err(|_| Error::Connection("connection lost".into()));
-        std::mem::forget(guard);
-        reply
     }
 
     fn expect_ok(reply: Reply) -> Result<()> {
@@ -221,9 +273,9 @@ impl Client {
         let reply = self
             .request(None, |req_id| Frame::Send {
                 req_id,
-                channel,
+                channel: channel.clone(),
                 ttl_ms,
-                payload,
+                payload: payload.clone(),
             })
             .await?;
         Self::expect_ok(reply)
@@ -266,7 +318,7 @@ impl Client {
         let reply = self
             .request(Some(channel.clone()), |req_id| Frame::Recv {
                 req_id,
-                channel,
+                channel: channel.clone(),
             })
             .await?;
         match reply {
@@ -280,19 +332,26 @@ impl Client {
         let reply = self
             .request(None, |req_id| Frame::GroupAdd {
                 req_id,
-                group,
-                channel,
+                group: group.clone(),
+                channel: channel.clone(),
             })
             .await?;
-        Self::expect_ok(reply)
+        Self::expect_ok(reply)?;
+        if self.local_id(&channel).is_some() {
+            self.memberships.insert((group, channel));
+        }
+        Ok(())
     }
 
     pub async fn group_discard(&self, group: String, channel: String) -> Result<()> {
+        let membership = (group, channel);
+        self.memberships.remove(&membership);
+        let (group, channel) = membership;
         let reply = self
             .request(None, |req_id| Frame::GroupDiscard {
                 req_id,
-                group,
-                channel,
+                group: group.clone(),
+                channel: channel.clone(),
             })
             .await?;
         Self::expect_ok(reply)
@@ -302,9 +361,9 @@ impl Client {
         let reply = self
             .request(None, |req_id| Frame::GroupSend {
                 req_id,
-                group,
+                group: group.clone(),
                 ttl_ms,
-                payload,
+                payload: payload.clone(),
             })
             .await?;
         Self::expect_ok(reply)
@@ -315,6 +374,7 @@ impl Client {
         Self::expect_ok(reply)?;
         self.local.clear();
         self.returned.clear();
+        self.memberships.clear();
         Ok(())
     }
 
@@ -397,6 +457,14 @@ impl Client {
         });
     }
 
+    /// Re-adds our memberships after a broker restart, which lost them. Best effort.
+    async fn refresh_memberships(&self) {
+        let memberships: Vec<_> = self.memberships.iter().map(|m| m.clone()).collect();
+        for (group, channel) in memberships {
+            let _ = self.group_add(group, channel).await;
+        }
+    }
+
     /// Fails every waiting request: the connection is gone.
     fn fail_pending(&self) {
         self.pending.clear(); // dropping the senders wakes callers with "connection lost"
@@ -408,22 +476,33 @@ impl Client {
 struct PendingGuard<'a> {
     client: &'a Client,
     req_id: u32,
+    generation: u64,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        let Some((_, pending)) = self.client.pending.remove(&self.req_id) else {
-            return; // already completed by the reader
+        let c = self.client;
+        let Some((_, pending)) = c.pending.remove(&self.req_id) else {
+            return; // already completed by the reader, or failed by a disconnect
         };
-        if let Some(channel) = pending.recv_channel {
-            self.client.cancelled.insert(self.req_id, channel);
-            let cancel = encode(&Frame::RecvCancel {
-                req_id: self.req_id,
-            });
-            if self.client.out.try_send(cancel).is_err() {
-                // ponytail: outbound full or closed; the waiter stays at the broker and its
-                // result, if any, still lands in `returned` via `cancelled`.
-            }
+        let Some(channel) = pending.recv_channel else {
+            return;
+        };
+        let current = || c.generation.load(Ordering::SeqCst) == self.generation;
+        if !current() {
+            return; // that connection is gone, and its broker-side waiter with it
+        }
+        c.cancelled.insert(self.req_id, channel);
+        if !current() {
+            c.cancelled.remove(&self.req_id); // raced a disconnect, which clears `cancelled`
+            return;
+        }
+        let cancel = encode(&Frame::RecvCancel {
+            req_id: self.req_id,
+        });
+        if c.out.try_send((self.generation, cancel)).is_err() {
+            // ponytail: outbound full or closed; the waiter stays at the broker and its
+            // result, if any, still lands in `returned` via `cancelled`.
         }
     }
 }
@@ -439,11 +518,10 @@ async fn sweeper(client: Weak<Client>) {
     }
 }
 
-/// Connects, then runs the connection until it closes.
-// ponytail: no reconnect yet (Phase 3); a lost connection stays down.
+/// Connects, runs the connection, and reconnects with backoff until `close()`.
 async fn connection(
     client: Weak<Client>,
-    mut out_rx: mpsc::Receiver<Bytes>,
+    mut out_rx: mpsc::Receiver<(u64, Bytes)>,
     state: watch::Sender<State>,
 ) {
     let Some((cfg, token, shutdown)) = client
@@ -452,22 +530,55 @@ async fn connection(
     else {
         return;
     };
-    let result = timeout(cfg.connect_timeout, connect(&cfg.host)).await;
-    let reason = match result {
-        Err(_) => format!("timed out connecting to {}", cfg.host),
-        Ok(Err(e)) => format!("can't connect to {}: {e}", cfg.host),
-        Ok(Ok(Stream::Tcp(s))) => {
-            run(s, &cfg, &token, &client, &mut out_rx, &state, &shutdown).await
-        }
-        #[cfg(unix)]
-        Ok(Ok(Stream::Unix(s))) => {
-            run(s, &cfg, &token, &client, &mut out_rx, &state, &shutdown).await
-        }
-    };
-    let _ = state.send(State::Down(reason));
-    if let Some(c) = client.upgrade() {
+    let mut server_id = None;
+    let mut attempt = 0u32;
+    loop {
+        let mut link = Link {
+            cfg: &cfg,
+            token: &token,
+            client: &client,
+            out_rx: &mut out_rx,
+            state: &state,
+            server_id: &mut server_id,
+            up: false,
+        };
+        let reason = tokio::select! {
+            () = shutdown.cancelled() => String::new(),
+            reason = link.connect_and_run() => reason,
+        };
+        let was_up = link.up;
+        let Some(c) = client.upgrade().filter(|_| !shutdown.is_cancelled()) else {
+            let _ = state.send(State::Closed);
+            if let Some(c) = client.upgrade() {
+                c.fail_pending();
+            }
+            return;
+        };
+        // Order matters: requests check the generation after registering (see `request`).
+        c.generation.fetch_add(1, Ordering::SeqCst);
+        let _ = state.send(State::Connecting(Some(reason)));
         c.fail_pending();
+        drop(c);
+        attempt = if was_up { 0 } else { attempt.saturating_add(1) };
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            () = tokio::time::sleep(backoff(attempt)) => {}
+        }
     }
+}
+
+/// 50 ms × 2ⁿ, capped at 2 s, with jitter (half to all of it). No wait on attempt 0.
+fn backoff(attempt: u32) -> Duration {
+    if attempt == 0 {
+        return Duration::ZERO;
+    }
+    let full = BACKOFF_BASE
+        .saturating_mul(1 << attempt.min(16))
+        .min(BACKOFF_MAX);
+    let mut r = [0u8; 4];
+    let _ = getrandom::fill(&mut r);
+    let jitter = f64::from(u32::from_le_bytes(r)) / f64::from(u32::MAX);
+    full.mul_f64(0.5 + jitter / 2.0)
 }
 
 enum Stream {
@@ -492,104 +603,145 @@ async fn connect(host: &str) -> std::io::Result<Stream> {
     ))
 }
 
-/// Handshake, then the read/write loop. Returns why the connection ended.
-async fn run<S>(
-    stream: S,
-    cfg: &Config,
-    token: &str,
-    client: &Weak<Client>,
-    out_rx: &mut mpsc::Receiver<Bytes>,
-    state: &watch::Sender<State>,
-    shutdown: &CancellationToken,
-) -> String
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
-    macro_rules! next_frame {
-        () => {
-            match framed.next().await {
-                Some(Ok(body)) => decode(&body.freeze()),
-                Some(Err(e)) => return format!("read failed: {e}"),
-                None => return "broker closed the connection".into(),
-            }
-        };
-    }
-    match next_frame!() {
-        Ok(Frame::Challenge {
-            version: PROTOCOL_VERSION,
-            ..
-        }) => {}
-        other => return format!("expected CHALLENGE, got {other:?}"),
-    }
-    let hello = Frame::Hello {
-        version: PROTOCOL_VERSION,
-        proc_key: format!("{token}!"),
-        auth: Bytes::new(),
-    };
-    if let Err(e) = framed.send(encode(&hello)).await {
-        return format!("write failed: {e}");
-    }
-    let (max_frame_length, heartbeat_ms) = match next_frame!() {
-        Ok(Frame::Welcome {
-            max_frame_length,
-            heartbeat_ms,
-            ..
-        }) => (max_frame_length, heartbeat_ms),
-        Ok(Frame::Goodbye { reason }) => return format!("broker refused the connection: {reason}"),
-        other => return format!("expected WELCOME, got {other:?}"),
-    };
-    framed
-        .codec_mut()
-        .set_max_frame_length(max_frame_length as usize);
-    let heartbeat =
-        Duration::from_millis(u64::from(cfg.heartbeat_ms.unwrap_or(heartbeat_ms).max(1)));
-    let _ = state.send(State::Up);
+struct Link<'a> {
+    cfg: &'a Config,
+    token: &'a str,
+    client: &'a Weak<Client>,
+    out_rx: &'a mut mpsc::Receiver<(u64, Bytes)>,
+    state: &'a watch::Sender<State>,
+    /// The broker's id from the last WELCOME: a new id means the broker restarted.
+    server_id: &'a mut Option<String>,
+    /// Set once the handshake succeeds.
+    up: bool,
+}
 
-    let (mut sink, mut source) = framed.split();
-    let mut ping = tokio::time::interval(heartbeat);
-    let mut last_inbound = Instant::now();
-    let mut nonce = 0u64;
-    loop {
-        tokio::select! {
-            () = shutdown.cancelled() => return "client closed".into(),
-            frame = out_rx.recv() => {
-                let Some(frame) = frame else { return "client dropped".into() };
-                if sink.feed(frame).await.is_err() {
-                    return "write failed".into();
+impl Link<'_> {
+    /// Connects and runs one connection. Returns why it ended.
+    async fn connect_and_run(&mut self) -> String {
+        let host = &self.cfg.host;
+        match timeout(self.cfg.connect_timeout, connect(host)).await {
+            Err(_) => format!("timed out connecting to {host}"),
+            Ok(Err(e)) => format!("can't connect to {host}: {e}"),
+            Ok(Ok(Stream::Tcp(s))) => self.run(s).await,
+            #[cfg(unix)]
+            Ok(Ok(Stream::Unix(s))) => self.run(s).await,
+        }
+    }
+
+    /// Handshake, then the read/write loop. Returns why the connection ended.
+    async fn run<S>(&mut self, stream: S) -> String
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
+        macro_rules! next_frame {
+            () => {
+                match framed.next().await {
+                    Some(Ok(body)) => decode(&body.freeze()),
+                    Some(Err(e)) => return format!("read failed: {e}"),
+                    None => return "broker closed the connection".into(),
                 }
-                while let Ok(more) = out_rx.try_recv() {
-                    if sink.feed(more).await.is_err() {
+            };
+        }
+        match next_frame!() {
+            Ok(Frame::Challenge {
+                version: PROTOCOL_VERSION,
+                ..
+            }) => {}
+            other => return format!("expected CHALLENGE, got {other:?}"),
+        }
+        let hello = Frame::Hello {
+            version: PROTOCOL_VERSION,
+            proc_key: format!("{}!", self.token),
+            auth: Bytes::new(),
+        };
+        if let Err(e) = framed.send(encode(&hello)).await {
+            return format!("write failed: {e}");
+        }
+        let (server_id, max_frame_length, heartbeat_ms) = match next_frame!() {
+            Ok(Frame::Welcome {
+                server_id,
+                max_frame_length,
+                heartbeat_ms,
+            }) => (server_id, max_frame_length, heartbeat_ms),
+            // ponytail: on `proc_key_in_use` we keep our key and retry: the broker drops
+            // the old connection within 3 heartbeats, and a new key would orphan every
+            // specific channel this process has handed out.
+            Ok(Frame::Goodbye { reason }) => {
+                return format!("broker refused the connection: {reason}")
+            }
+            other => return format!("expected WELCOME, got {other:?}"),
+        };
+        framed
+            .codec_mut()
+            .set_max_frame_length(max_frame_length as usize);
+        let heartbeat = Duration::from_millis(u64::from(
+            self.cfg.heartbeat_ms.unwrap_or(heartbeat_ms).max(1),
+        ));
+        let Some(client) = self.client.upgrade() else {
+            return "client dropped".into();
+        };
+        let generation = client.generation.load(Ordering::SeqCst);
+        let restarted = self
+            .server_id
+            .replace(server_id.clone())
+            .is_some_and(|old| old != server_id);
+        client.stats.connects.fetch_add(1, Ordering::Relaxed);
+        self.up = true;
+        let _ = self.state.send(State::Up);
+        if restarted {
+            let c = client.clone();
+            tokio::spawn(async move { c.refresh_memberships().await });
+        }
+        drop(client);
+
+        let (mut sink, mut source) = framed.split();
+        let mut ping = tokio::time::interval(heartbeat);
+        let mut last_inbound = Instant::now();
+        let mut nonce = 0u64;
+        loop {
+            tokio::select! {
+                frame = self.out_rx.recv() => {
+                    let Some(first) = frame else { return "client dropped".into() };
+                    let mut next = Some(first);
+                    while let Some((frame_generation, frame)) = next {
+                        // Frames made for an older connection: their requests have failed
+                        // or will retry.
+                        if frame_generation == generation && sink.feed(frame).await.is_err() {
+                            return "write failed".into();
+                        }
+                        next = self.out_rx.try_recv().ok();
+                    }
+                    if sink.flush().await.is_err() {
                         return "write failed".into();
                     }
                 }
-                if sink.flush().await.is_err() {
-                    return "write failed".into();
+                body = source.next() => {
+                    let body = match body {
+                        Some(Ok(body)) => body.freeze(),
+                        Some(Err(e)) => return format!("read failed: {e}"),
+                        None => return "broker closed the connection".into(),
+                    };
+                    last_inbound = Instant::now();
+                    match decode(&body) {
+                        Ok(Frame::Goodbye { reason }) => {
+                            return format!("broker said goodbye: {reason}")
+                        }
+                        Ok(frame) => match self.client.upgrade() {
+                            Some(c) => c.on_frame(frame),
+                            None => return "client dropped".into(),
+                        },
+                        Err(e) => return format!("bad frame from broker: {e}"),
+                    }
                 }
-            }
-            body = source.next() => {
-                let body = match body {
-                    Some(Ok(body)) => body.freeze(),
-                    Some(Err(e)) => return format!("read failed: {e}"),
-                    None => return "broker closed the connection".into(),
-                };
-                last_inbound = Instant::now();
-                match decode(&body) {
-                    Ok(Frame::Goodbye { reason }) => return format!("broker said goodbye: {reason}"),
-                    Ok(frame) => match client.upgrade() {
-                        Some(c) => c.on_frame(frame),
-                        None => return "client dropped".into(),
-                    },
-                    Err(e) => return format!("bad frame from broker: {e}"),
-                }
-            }
-            _ = ping.tick() => {
-                if last_inbound.elapsed() > heartbeat * 3 {
-                    return "broker heartbeat timed out".into();
-                }
-                nonce += 1;
-                if sink.send(encode(&Frame::Ping { nonce })).await.is_err() {
-                    return "write failed".into();
+                _ = ping.tick() => {
+                    if last_inbound.elapsed() > heartbeat * 3 {
+                        return "broker heartbeat timed out".into();
+                    }
+                    nonce += 1;
+                    if sink.send(encode(&Frame::Ping { nonce })).await.is_err() {
+                        return "write failed".into();
+                    }
                 }
             }
         }

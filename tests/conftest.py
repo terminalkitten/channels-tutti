@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import tempfile
 import threading
@@ -26,29 +27,53 @@ def broker_binary() -> Path:
 
 
 class Broker:
-    """A broker process on a temporary Unix socket."""
+    """A broker process on a temporary Unix socket. Restartable on the same socket."""
 
     def __init__(self, binary: Path, args: list[str]) -> None:
         self._dir = tempfile.TemporaryDirectory(prefix="tutti-")
         self.socket = Path(self._dir.name) / "tutti.sock"
         self.host = f"unix://{self.socket}"
+        self._cmd = [binary, "--listen", self.host, *args]
+        self.start()
+
+    def start(self) -> None:
         self.proc = subprocess.Popen(  # noqa: S603
-            [binary, "--listen", self.host, *args],
+            self._cmd,
             env={**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "warn")},
         )
         deadline = time.monotonic() + 10
-        while not self.socket.exists():
+        while not self._accepts():
             if self.proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"broker didn't start: {args}")
+                raise RuntimeError(f"broker didn't start: {self._cmd}")
             time.sleep(0.005)
 
-    def stop(self) -> None:
-        self.proc.terminate()
+    def _accepts(self) -> bool:
+        """The socket takes connections (a killed broker leaves a stale socket file)."""
+        with socket.socket(socket.AF_UNIX) as sock:
+            try:
+                sock.connect(str(self.socket))
+            except OSError:
+                return False
+            return True
+
+    def kill(self, *, hard: bool = False) -> None:
+        """Stops the broker: SIGTERM (graceful), or SIGKILL with `hard`."""
+        if hard:
+            self.proc.kill()
+        else:
+            self.proc.terminate()
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+
+    def restart(self, *, hard: bool = False) -> None:
+        self.kill(hard=hard)
+        self.start()
+
+    def stop(self) -> None:
+        self.kill()
         self._dir.cleanup()
 
 

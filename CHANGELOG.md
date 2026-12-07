@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receives, and local queues for this process's specific channels.
 - `channels_tutti._core.pack` / `unpack`: msgpack-python-compatible serialisation,
   tested byte for byte against msgpack.
+- The client reconnects with backoff after the broker restarts or the connection
+  drops: waiting receives are re-issued, and groups of its own channels are re-added
+  after a broker restart. `stats()` reports `connects`.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 
@@ -31,4 +34,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Specific channels route by the token before the `!`, so `new_channel(prefix)` works
   with any prefix, as in channels_redis.
+- `new_channel()` waits for the broker connection, so its name is routable at once.
 - Message and group expiry round up to the next whole second, as in channels_redis.

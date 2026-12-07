@@ -1,0 +1,113 @@
+"""Fault injection: the broker dies and comes back while clients are using it."""
+
+import asyncio
+import time
+
+import pytest
+
+from channels_tutti import TuttiLayer
+
+
+@pytest.fixture
+def broker(start_broker):
+    return start_broker()
+
+
+def layer_on(broker, **kwargs) -> TuttiLayer:
+    return TuttiLayer(hosts=[broker.host], **kwargs)
+
+
+async def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.01)
+
+
+async def reconnected(*layers, connects=2):
+    for layer in layers:
+        await wait_for(lambda layer=layer: layer.stats()["connects"] >= connects)
+
+
+async def step(label, awaitable, timeout=4.0):
+    """Awaits with a timeout, so a fault test fails with where it got stuck."""
+    try:
+        return await asyncio.wait_for(awaitable, timeout)
+    except TimeoutError:
+        raise AssertionError(f"stuck at {label}") from None
+
+
+@pytest.mark.parametrize("hard", [False, True], ids=["sigterm", "sigkill"])
+async def test_requests_work_after_a_restart(broker, hard):
+    sender, owner = layer_on(broker), layer_on(broker)
+    channel = await owner.new_channel()
+    await step("send", sender.send(channel, {"type": "before"}))
+    assert await step("receive", owner.receive(channel)) == {"type": "before"}
+
+    broker.restart(hard=hard)
+    await reconnected(sender, owner)
+
+    await step("send specific", sender.send(channel, {"type": "after"}))
+    got = await step(f"receive specific {owner.stats()}", owner.receive(channel))
+    assert got == {"type": "after"}, "same channel name still routes"
+    await step("send normal", sender.send("worker", {"type": "normal"}))
+    assert await step("receive normal", owner.receive("worker")) == {"type": "normal"}
+
+
+async def test_requests_wait_for_the_broker_to_come_back(broker):
+    layer = layer_on(broker, connect_timeout=5)
+    broker.kill()
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.3, broker.start)
+    await layer.send("worker", {"type": "m"})
+    assert await layer.receive("worker") == {"type": "m"}
+
+
+async def test_requests_fail_when_the_broker_stays_down(broker):
+    layer = layer_on(broker, connect_timeout=0.3)
+    await layer.send("worker", {"type": "m"})
+    broker.kill()
+    await asyncio.sleep(0.1)
+    with pytest.raises(ConnectionError, match="can't reach the broker"):
+        await layer.send("worker", {"type": "m"})
+    broker.start()
+    await reconnected(layer)
+    await layer.send("worker", {"type": "m"})
+
+
+async def test_waiting_receive_survives_a_restart(broker):
+    sender, receiver = layer_on(broker), layer_on(broker)
+    await receiver.send("warmup", {"type": "m"})  # connect before the restart
+    waiting = asyncio.create_task(receiver.receive("worker"))
+    await wait_for(lambda: receiver.stats()["pending"] == 1)
+    broker.restart()
+    await reconnected(receiver)
+    await wait_for(lambda: receiver.stats()["pending"] == 1)  # RECV re-issued
+    await sender.send("worker", {"type": "m"})
+    assert await asyncio.wait_for(waiting, 5) == {"type": "m"}
+
+
+async def test_groups_are_re_added_after_a_restart(broker):
+    sender, member = layer_on(broker), layer_on(broker)
+    channel = await member.new_channel()
+    await member.group_add("room", channel)
+    await member.group_add("gone", channel)
+    await member.group_discard("gone", channel)
+
+    broker.restart()
+    await reconnected(member)
+
+    async def delivered():
+        await sender.group_send("room", {"type": "m"})
+        return await asyncio.wait_for(member.receive(channel), 0.2)
+
+    deadline = time.monotonic() + 5
+    while True:  # the re-add runs in the background right after reconnecting
+        try:
+            assert await delivered() == {"type": "m"}
+            break
+        except TimeoutError:
+            assert time.monotonic() < deadline
+    await sender.group_send("gone", {"type": "m"})
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(member.receive(channel), 0.3)
