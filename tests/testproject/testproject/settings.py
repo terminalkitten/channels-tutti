@@ -44,7 +44,7 @@ DATABASES = {
 USE_TZ = True
 
 TEST_LAYER = os.environ.get("TUTTI_TEST_LAYER", "tutti")
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380")
 
 _tutti_config: dict = {
     "hosts": ["unix://" + os.environ.get("TUTTI_TEST_SOCKET", "./tmp/tutti.sock")],
