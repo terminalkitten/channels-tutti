@@ -58,7 +58,7 @@ async fn client(socket: &str, i: usize, clients: usize, deadline: Instant) -> Re
         .await
         .map_err(|e| e.to_string())?;
     let (mut tx, mut rx) = Framed::new(stream, codec(1 << 20)).split();
-    let proc_key = format!("specific.soak{i}!");
+    let proc_key = format!("soak{i}!");
     rx.next()
         .await
         .ok_or("no CHALLENGE")?

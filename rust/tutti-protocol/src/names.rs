@@ -5,11 +5,16 @@
 //!
 //! - channel: `^[a-zA-Z\d\-_.]+(\![\d\w\-_.]*)?$`, length < 100
 //! - group: `^[a-zA-Z\d\-_.]+$`, length < 100
-//! - process key: `^[a-zA-Z0-9._-]{1,90}!$`
+//! - process key: `^[a-zA-Z0-9_-]{1,90}!$` (no dots)
+//!
+//! A specific channel is `[prefix.]token!local_id`, like channels_redis'
+//! `f"{prefix}.{client_prefix}!{uuid}"`. Its process key is `token!`: the part after the
+//! last `.` before the `!`, so one process owns specific channels under any prefix
+//! (ADR-011).
 
 /// Names must be shorter than this (Channels' `MAX_NAME_LENGTH`).
 pub const MAX_NAME_LENGTH: usize = 100;
-/// Longest process key, excluding the `!`.
+/// Longest process key token, excluding the `!`.
 pub const MAX_PROC_KEY_PREFIX: usize = 90;
 
 fn is_name_byte(b: u8) -> bool {
@@ -35,15 +40,17 @@ pub fn is_valid_channel(name: &str) -> bool {
 }
 
 pub fn is_valid_proc_key(key: &str) -> bool {
-    key.strip_suffix('!')
-        .is_some_and(|head| head.len() <= MAX_PROC_KEY_PREFIX && is_name(head))
+    key.strip_suffix('!').is_some_and(|token| {
+        token.len() <= MAX_PROC_KEY_PREFIX && is_name(token) && !token.contains('.')
+    })
 }
 
-/// Splits a specific channel into its process key (up to and including the `!`) and
-/// its local id. Returns `None` for normal channels.
+/// Splits a specific channel into its process key (`token!`, the part after the last `.`
+/// before the `!`) and its local id. Returns `None` for normal channels.
 pub fn split_specific(channel: &str) -> Option<(&str, &str)> {
     let bang = channel.find('!')?;
-    Some((&channel[..=bang], &channel[bang + 1..]))
+    let start = channel[..bang].rfind('.').map_or(0, |dot| dot + 1);
+    Some((&channel[start..=bang], &channel[bang + 1..]))
 }
 
 #[cfg(test)]
@@ -85,22 +92,23 @@ mod tests {
 
     #[test]
     fn proc_keys() {
-        assert!(is_valid_proc_key("specific.a1b2c3!"));
+        assert!(is_valid_proc_key("a1b2c3!"));
+        assert!(!is_valid_proc_key("specific.a1b2c3!"));
         assert!(is_valid_proc_key(&format!("{}!", "a".repeat(90))));
         assert!(!is_valid_proc_key(&format!("{}!", "a".repeat(91))));
         assert!(!is_valid_proc_key("!"));
-        assert!(!is_valid_proc_key("specific.abc"));
-        assert!(!is_valid_proc_key("specific.a!b!"));
+        assert!(!is_valid_proc_key("abc"));
+        assert!(!is_valid_proc_key("a!b!"));
         assert!(!is_valid_proc_key("spe cific!"));
     }
 
     #[test]
     fn split() {
-        assert_eq!(
-            split_specific("specific.P2!abc"),
-            Some(("specific.P2!", "abc"))
-        );
-        assert_eq!(split_specific("specific.P2!"), Some(("specific.P2!", "")));
+        assert_eq!(split_specific("specific.P2!abc"), Some(("P2!", "abc")));
+        assert_eq!(split_specific("worker.P2!abc"), Some(("P2!", "abc")));
+        assert_eq!(split_specific("a.b.P2!"), Some(("P2!", "")));
+        assert_eq!(split_specific("P2!x"), Some(("P2!", "x")));
+        assert_eq!(split_specific("dot.!x"), Some(("!", "x")));
         assert_eq!(split_specific("worker"), None);
     }
 }
