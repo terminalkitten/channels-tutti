@@ -2,6 +2,9 @@ from typing import Any
 
 PROTOCOL_VERSION: int
 
+def pack(obj: object) -> bytes: ...
+def unpack(data: bytes) -> Any: ...
+
 class Client:
     def __init__(
         self,

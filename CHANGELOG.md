@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `channels_tutti.TuttiLayer` and the `_core` Rust client: send, receive, groups and
   flush over one connection per process (rebuilt after `fork()`), cancellation-safe
   receives, and local queues for this process's specific channels.
+- `channels_tutti._core.pack` / `unpack`: msgpack-python-compatible serialisation,
+  tested byte for byte against msgpack.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 

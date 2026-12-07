@@ -16,6 +16,7 @@ use tutti_protocol::names::{
 use tutti_protocol::ErrorCode;
 
 use crate::client::{self, Error};
+use crate::convert;
 use crate::runtime::{self, ProcRuntime};
 
 #[pyclass(module = "channels_tutti._core", frozen)]
@@ -52,23 +53,16 @@ impl<'py> IntoPyObject<'py> for Message {
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let value: rmpv::Value = rmp_serde::from_slice(&self.0)
-            .map_err(|e| PyValueError::new_err(format!("can't decode message: {e}")))?;
-        Ok(pythonize::pythonize(py, &value)?)
+        convert::decode(py, &self.0)
     }
 }
 
-/// Encodes a message dict to msgpack: None, bool, int, float, str, bytes, list, tuple
-/// (decoded as list) and dict, like channels_redis' serializer.
+/// Encodes a message dict to msgpack, as channels_redis' serializer does (see `convert`).
 fn encode_message(message: &Bound<'_, PyAny>) -> PyResult<Bytes> {
     if !message.is_instance_of::<PyDict>() {
         return Err(PyTypeError::new_err("message must be a dict"));
     }
-    let value: rmpv::Value = pythonize::depythonize(message)
-        .map_err(|e| PyTypeError::new_err(format!("can't serialize message: {e}")))?;
-    let raw = rmp_serde::to_vec(&value)
-        .map_err(|e| PyTypeError::new_err(format!("can't serialize message: {e}")))?;
-    Ok(Bytes::from(raw))
+    Ok(Bytes::from(convert::encode(message)?))
 }
 
 fn to_py(err: Error) -> PyErr {
