@@ -11,7 +11,7 @@ msgpack protocol on TCP or Unix sockets. A drop-in replacement for
 ## Install
 
 ```sh
-pip install channels-tutti tutti-broker
+pip install channels-tutti channels-tutti-broker
 tutti-broker --listen unix:///run/tutti.sock
 ```
 
