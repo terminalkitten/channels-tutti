@@ -1,0 +1,99 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+root := justfile_directory()
+socket := root / "tmp" / "tutti.sock"
+
+# List recipes
+default:
+    @just --list
+
+# Install the dev environment and build the native module
+dev:
+    uv sync
+    uv run maturin develop --uv
+
+# Everything CI runs
+check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+    uv run ruff check
+    uv run ruff format --check
+    uv run ty check
+    uv run pytest
+
+# Format and autofix Rust and Python
+fmt:
+    cargo fmt --all
+    uv run ruff format
+    uv run ruff check --fix
+
+# Run the broker on ./tmp/tutti.sock (extra args go to tutti-broker)
+broker *args:
+    mkdir -p tmp
+    cargo run -p tutti-broker -- --listen unix://{{ socket }} {{ args }}
+
+# Run the test project: server = uvicorn | daphne | granian, layer = tutti | redis | redis-pubsub | inmemory
+testproject server="uvicorn" layer=env("TUTTI_TEST_LAYER", "tutti"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p tmp
+    export TUTTI_TEST_LAYER={{ layer }} TUTTI_TEST_SOCKET={{ socket }}
+    if [ "{{ layer }}" = tutti ]; then
+        cargo build -p tutti-broker
+        target/debug/tutti-broker --listen unix://{{ socket }} &
+        trap 'kill $!' EXIT
+    fi
+    # The in-memory layer only works within one process.
+    workers=$([ "{{ layer }}" = inmemory ] && echo 1 || echo 2)
+    cd tests/testproject
+    uv run python manage.py migrate --verbosity 0
+    echo "Chat: http://127.0.0.1:8000/chat/lobby/ (layer {{ layer }}, server {{ server }})"
+    case "{{ server }}" in
+        uvicorn) uv run uvicorn testproject.asgi:application --port 8000 --workers "$workers" ;;
+        granian) uv run granian --interface asgi --port 8000 --workers "$workers" testproject.asgi:application ;;
+        daphne) uv run daphne -p 8000 testproject.asgi:application ;;
+        *) echo "unknown server {{ server }}: use uvicorn, daphne or granian" >&2; exit 2 ;;
+    esac
+
+# End-to-end smoke test against a fresh broker (tutti_smoke arrives in Phase 2)
+smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p tmp
+    cargo build -p tutti-broker
+    target/debug/tutti-broker --listen unix://{{ socket }} &
+    trap 'kill $!' EXIT
+    cd tests/testproject
+    TUTTI_TEST_LAYER=tutti TUTTI_TEST_SOCKET={{ socket }} uv run python manage.py tutti_smoke
+
+# Benchmarks (layer scenarios arrive in Phase 6)
+bench:
+    cargo bench --workspace
+
+# Start Redis for the reference tests
+redis:
+    docker compose -f docker-compose.dev.yml up -d --wait redis
+
+# List channels_redis tests that are new or changed since tests/reference/UPSTREAM.md
+reference-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # ponytail: only flags new test names; diffing changed bodies against the recorded commit comes with the weekly job (Phase 3).
+    upstream=tests/reference/UPSTREAM.md
+    [ -f "$upstream" ] || { echo "$upstream is missing: the reference suite arrives in Phase 2" >&2; exit 1; }
+    tag=$(git ls-remote --tags --refs https://github.com/django/channels_redis '4.*' | sed 's|.*/||' | sort -V | tail -1)
+    rm -rf tmp/channels_redis
+    git clone --quiet --depth 1 --branch "$tag" https://github.com/django/channels_redis tmp/channels_redis
+    missing=$(grep -rhoE '^(async )?def (test_[a-zA-Z0-9_]+)' tmp/channels_redis/tests | sed -E 's/.*def //' | sort -u \
+        | while read -r t; do grep -q "\`$t\`" "$upstream" || echo "$t"; done)
+    if [ -n "$missing" ]; then
+        echo "channels_redis $tag has tests not in $upstream:"; echo "$missing"; exit 1
+    fi
+    echo "UPSTREAM.md accounts for every test in channels_redis $tag"
+
+# Python and Rust coverage reports (Rust needs cargo-llvm-cov)
+cov:
+    uv run pytest --cov --cov-report=term --cov-report=xml --cov-report=html
+    cargo llvm-cov --workspace --lcov --output-path lcov.info
+    cargo llvm-cov report --summary-only

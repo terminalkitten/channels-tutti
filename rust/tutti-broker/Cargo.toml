@@ -1,0 +1,19 @@
+[package]
+name = "tutti-broker"
+description = "Broker for Tutti, a fast Django Channels channel layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "tutti-broker"
+path = "src/main.rs"
+
+[dependencies]
+tutti-protocol.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tutti chat: {{ room }}</title>
+  <style>
+    body { font: 16px/1.4 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; }
+    #log { border: 1px solid #ccc; height: 20rem; overflow-y: auto; padding: .5rem; }
+    #status { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>Room "{{ room }}"</h1>
+  <p id="status">Layer: {{ layer }}. Connecting…</p>
+  <div id="log" role="log" aria-live="polite"></div>
+  <form id="form">
+    <label for="text">Message</label>
+    <input id="text" autocomplete="off" autofocus>
+    <button>Send</button>
+  </form>
+  {{ room|json_script:"room-name" }}
+  <script>
+    const room = JSON.parse(document.getElementById("room-name").textContent);
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${scheme}://${location.host}/ws/chat/${encodeURIComponent(room)}/`);
+    const log = document.getElementById("log");
+    const status = document.getElementById("status");
+    ws.onopen = () => status.textContent += " connected.";
+    ws.onclose = () => status.textContent += " closed.";
+    ws.onmessage = (e) => {
+      const p = document.createElement("p");
+      p.textContent = JSON.parse(e.data).text;
+      log.append(p);
+      log.scrollTop = log.scrollHeight;
+    };
+    document.getElementById("form").onsubmit = (e) => {
+      e.preventDefault();
+      const input = document.getElementById("text");
+      if (input.value) ws.send(input.value);
+      input.value = "";
+    };
+  </script>
+</body>
+</html>

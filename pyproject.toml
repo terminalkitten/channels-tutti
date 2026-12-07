@@ -1,0 +1,93 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "channels-tutti"
+description = "Tutti: a fast Rust-powered channel layer for Django Channels"
+readme = "README.md"
+license = "BSD-3-Clause"
+dynamic = ["version"]
+requires-python = ">=3.10"
+dependencies = ["channels>=4.0", "Django>=4.2"]
+classifiers = [
+  "Framework :: Django",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+]
+
+[project.urls]
+Repository = "https://github.com/terminalkitten/channels-tutti"
+
+[dependency-groups]
+dev = [
+  "maturin>=1.16,<2",
+  "ruff>=0.17.6",
+  "ty>=1.0,<2",
+  "pytest>=9",
+  "pytest-asyncio>=1.5",
+  "pytest-django>=4.14",
+  "pytest-repeat",
+  "pytest-timeout",
+  "channels[daphne]",
+  "uvicorn[standard]",
+  "granian",
+  "websockets",
+  "channels-redis>=4.2,<5",
+  "pytest-cov",
+  "coverage[toml]",
+]
+
+[tool.uv]
+# Keep the editable install in step with the Rust sources.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "Cargo.toml" },
+  { file = "rust/**/Cargo.toml" },
+  { file = "rust/**/*.rs" },
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["python", "tests", "tests/testproject"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "DJ", "PT", "S", "N"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ty.environment]
+python-version = "3.10"
+extra-paths = ["tests/testproject"]
+
+[tool.ty.src]
+include = ["python", "tests"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "testproject.settings"
+pythonpath = ["tests/testproject"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = ["--strict-config", "--strict-markers"]
+
+[tool.coverage.run]
+source = ["channels_tutti"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.maturin]
+manifest-path = "rust/tutti-client/Cargo.toml"
+python-source = "python"
+module-name = "channels_tutti._core"
+features = ["pyo3/extension-module", "pyo3/abi3-py310"]
