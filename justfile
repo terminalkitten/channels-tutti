@@ -97,3 +97,23 @@ cov:
     uv run pytest --cov --cov-report=term --cov-report=xml --cov-report=html
     cargo llvm-cov --workspace --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
+
+# Soak the broker: raw clients send random frames; fails if broker RSS grows over 25% after warm-up
+soak minutes="10" clients="50":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p tmp
+    cargo build --release -p tutti-broker --bin tutti-broker --example soak
+    sock={{ root }}/tmp/soak.sock
+    RUST_LOG=warn target/release/tutti-broker --listen unix://$sock &
+    broker=$!
+    trap 'kill $broker 2>/dev/null' EXIT
+    sleep 0.5
+    target/release/examples/soak $sock {{ clients }} $(( {{ minutes }} * 60 )) &
+    soak=$!
+    sleep 60
+    warm=$(ps -o rss= -p $broker)
+    wait $soak
+    end=$(ps -o rss= -p $broker)
+    echo "broker RSS: ${warm} KiB after 1 min, ${end} KiB at the end"
+    [ "$end" -le $(( warm * 125 / 100 )) ] || { echo "RSS grew more than 25%" >&2; exit 1; }

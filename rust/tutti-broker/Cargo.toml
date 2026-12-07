@@ -12,8 +12,19 @@ name = "tutti-broker"
 path = "src/main.rs"
 
 [dependencies]
-tutti-protocol.workspace = true
+bytes.workspace = true
 clap.workspace = true
+dashmap.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tutti-protocol.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
