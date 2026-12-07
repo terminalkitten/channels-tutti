@@ -78,19 +78,29 @@ redis:
 # List channels_redis tests that are new or changed since tests/reference/UPSTREAM.md
 reference-check:
     #!/usr/bin/env bash
+    # Fails when channels_redis has a newer 4.x release with test changes, or test names
+    # that UPSTREAM.md doesn't account for. Runs weekly in CI (reference-check.yml).
     set -euo pipefail
-    # ponytail: only flags new test names; diffing changed bodies against the recorded commit comes with the weekly job (Phase 3).
     upstream=tests/reference/UPSTREAM.md
-    [ -f "$upstream" ] || { echo "$upstream is missing: the reference suite arrives in Phase 2" >&2; exit 1; }
+    recorded=$(sed -nE 's/^- Commit: `([0-9a-f]+)`.*/\1/p' "$upstream")
     tag=$(git ls-remote --tags --refs https://github.com/django/channels_redis '4.*' | sed 's|.*/||' | sort -V | tail -1)
     rm -rf tmp/channels_redis
-    git clone --quiet --depth 1 --branch "$tag" https://github.com/django/channels_redis tmp/channels_redis
+    git clone --quiet https://github.com/django/channels_redis tmp/channels_redis
+    git -C tmp/channels_redis checkout --quiet "$tag"
+    status=0
+    if [ "$(git -C tmp/channels_redis rev-parse HEAD)" != "$recorded" ]; then
+        changed=$(git -C tmp/channels_redis diff --stat "$recorded" HEAD -- tests)
+        if [ -n "$changed" ]; then
+            echo "channels_redis $tag changed its tests since ${recorded:0:12}:"; echo "$changed"; status=1
+        fi
+    fi
     missing=$(grep -rhoE '^(async )?def (test_[a-zA-Z0-9_]+)' tmp/channels_redis/tests | sed -E 's/.*def //' | sort -u \
         | while read -r t; do grep -q "\`$t\`" "$upstream" || echo "$t"; done)
     if [ -n "$missing" ]; then
-        echo "channels_redis $tag has tests not in $upstream:"; echo "$missing"; exit 1
+        echo "channels_redis $tag has tests not in $upstream:"; echo "$missing"; status=1
     fi
-    echo "UPSTREAM.md accounts for every test in channels_redis $tag"
+    [ "$status" -eq 0 ] && echo "UPSTREAM.md is up to date with channels_redis $tag"
+    exit "$status"
 
 # Python and Rust coverage reports (Rust needs cargo-llvm-cov)
 cov:
