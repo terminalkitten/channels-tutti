@@ -18,3 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: Unix and TCP listeners, the handshake (no auth yet), SEND, RECV,
   RECV_CANCEL, GROUP_ADD, GROUP_DISCARD, GROUP_SEND, FLUSH, PING, heartbeat timeouts,
   expiry sweeping and graceful shutdown. `just soak` runs a broker under random load.
+- `tutti-broker`: `--capacity PATTERN=N` per-channel capacities (fnmatch globs).
+- `channels_tutti.TuttiLayer` and the `_core` Rust client: send, receive, groups and
+  flush over one connection per process (rebuilt after `fork()`), cancellation-safe
+  receives, and local queues for this process's specific channels.
+- The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
+  layers.
+
+### Changed
+
+- Specific channels route by the token before the `!`, so `new_channel(prefix)` works
+  with any prefix, as in channels_redis.
+- Message and group expiry round up to the next whole second, as in channels_redis.
