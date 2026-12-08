@@ -320,7 +320,7 @@ impl Client {
     /// local queue, or one put back on a normal channel.
     pub fn try_receive_now(&self, channel: &str) -> Option<Bytes> {
         let Some(local) = self.local_id(channel) else {
-            return self.returned.get_mut(channel)?.pop_front();
+            return self.take_returned(channel);
         };
         let mut q = self.local.get_mut(local)?;
         let now = Instant::now();
@@ -353,11 +353,7 @@ impl Client {
     }
 
     async fn receive_normal(&self, channel: &str) -> Result<Bytes> {
-        if let Some(payload) = self
-            .returned
-            .get_mut(channel)
-            .and_then(|mut q| q.pop_front())
-        {
+        if let Some(payload) = self.take_returned(channel) {
             return Ok(payload);
         }
         let reply = self
@@ -494,6 +490,18 @@ impl Client {
                 .or_default()
                 .push_front(payload),
         }
+    }
+
+    /// The oldest message put back on a normal channel, dropping its queue once empty:
+    /// a process may put back on many channel names over its life.
+    fn take_returned(&self, channel: &str) -> Option<Bytes> {
+        let mut q = self.returned.get_mut(channel)?;
+        let payload = q.pop_front();
+        if q.is_empty() {
+            drop(q);
+            self.returned.remove_if(channel, |_, q| q.is_empty());
+        }
+        payload
     }
 
     fn keep_returned(&self, channel: String, payload: Bytes) {
