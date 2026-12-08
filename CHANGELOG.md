@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `call_soon_threadsafe` for every receive a group DELIVER completes, instead of one
   each. A process with 625 waiting group members takes about 5× more deliveries per
   second.
+- Channel names that passed Channels' name check are remembered (the last 4,096), so a
+  consumer's repeated `receive` skips the regex. Failed names are checked every time.
 
 ### Fixed
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Iterable
 from typing import Any
@@ -43,6 +44,9 @@ class TuttiLayer(BaseChannelLayer):
         self.group_expiry = group_expiry
         self._wire_prefix = f"{prefix}." if prefix else ""
         self._ttl_ms = int(expiry * 1000)
+        # ponytail: an LRU of 4096 names covers a process's live consumers; failures aren't cached.
+        check = super().require_valid_channel_name
+        self._checked_channel = functools.lru_cache(maxsize=4096)(check)
         self._client = Client(
             self.hosts,
             tls=tls,
@@ -65,6 +69,12 @@ class TuttiLayer(BaseChannelLayer):
 
     def _wire(self, name: str) -> str:
         return name if "!" in name else self._wire_prefix + name
+
+    def require_valid_channel_name(self, name: str, receive: bool = False) -> bool:
+        """Channels' check, cached per name: a consumer receives on one channel again and again."""
+        if not isinstance(name, str):
+            return super().require_valid_channel_name(name, receive)
+        return self._checked_channel(name, receive)
 
     async def send(self, channel: str, message: dict[str, Any]) -> None:
         assert isinstance(message, dict), "message is not a dict"  # noqa: S101 (as channels_redis)

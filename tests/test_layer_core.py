@@ -89,8 +89,11 @@ async def test_reserved_message_key_is_refused(tutti_layer):
 
 
 async def test_invalid_names_raise_type_error(tutti_layer):
+    for _ in range(2):  # a failed check isn't cached
+        with pytest.raises(TypeError, match="Channel name must be"):
+            await tutti_layer.send("bad name", {"type": "x"})
     with pytest.raises(TypeError):
-        await tutti_layer.send("bad name", {"type": "x"})
+        await tutti_layer.send(["not", "a", "str"], {"type": "x"})
     with pytest.raises(TypeError):
         await tutti_layer.group_add("bad!group", "worker")
 
