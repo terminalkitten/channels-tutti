@@ -42,3 +42,7 @@ unwrap_used = "deny"
 
 [profile.dev.package.tutti-client]
 opt-level = 1
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
