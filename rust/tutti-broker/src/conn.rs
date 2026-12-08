@@ -288,7 +288,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             if !is_valid_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
-                ok_or_err(req_id, state.send(&channel, ttl(ttl_ms), payload))
+                ok_or_err(req_id, state.send(channel, ttl(ttl_ms), payload))
             }
         }
         Frame::Recv { req_id, channel } => {
@@ -299,7 +299,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
                     "RECV takes a normal channel name",
                 )
             } else {
-                match state.recv(conn, req_id, &channel) {
+                match state.recv(conn, req_id, channel) {
                     Some(payload) => Frame::RecvResult { req_id, payload },
                     None => return Ok(None),
                 }
@@ -345,7 +345,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             if !is_valid_group(&group) {
                 err(req_id, ErrorCode::InvalidName, BAD_GROUP)
             } else {
-                state.group_send(&group, ttl(ttl_ms), payload);
+                state.group_send(&group, ttl(ttl_ms), &payload);
                 Frame::Ok { req_id }
             }
         }

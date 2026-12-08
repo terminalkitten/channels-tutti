@@ -9,7 +9,7 @@ use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::mpsc;
 use tutti_protocol::names::split_specific;
-use tutti_protocol::{decode, encode, ErrorCode, Frame};
+use tutti_protocol::{decode, encode, encode_deliver, ErrorCode, Frame};
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -270,7 +270,7 @@ impl State {
             self.release(kept.bytes);
             for (expires, local_ids, payload) in kept.items {
                 if expires > now {
-                    self.push_deliver(&conn, local_ids, payload);
+                    self.push_deliver(&conn, &local_ids, &payload);
                 }
             }
         }
@@ -318,19 +318,19 @@ impl State {
     }
 
     /// SEND. The caller has validated the channel name.
-    pub fn send(&self, channel: &str, ttl: Duration, payload: Bytes) -> Result<(), ErrorCode> {
-        match split_specific(channel) {
+    pub fn send(&self, channel: String, ttl: Duration, payload: Bytes) -> Result<(), ErrorCode> {
+        match split_specific(&channel) {
             Some((proc_key, local_id)) => {
-                self.deliver(proc_key, vec![local_id.to_owned()], ttl, payload);
+                self.deliver(proc_key, &[local_id], ttl, &payload);
                 Ok(())
             }
             None => self.send_normal(channel, ttl, payload),
         }
     }
 
-    fn send_normal(&self, channel: &str, ttl: Duration, payload: Bytes) -> Result<(), ErrorCode> {
+    fn send_normal(&self, channel: String, ttl: Duration, payload: Bytes) -> Result<(), ErrorCode> {
         let now = Instant::now();
-        let mut ch = self.channels.entry(channel.to_owned()).or_default();
+        let mut ch = self.channels.entry(channel).or_default();
         while let Some(waiter) = ch.waiters.pop_front() {
             if waiter.conn.waits().remove(&waiter.req_id).is_none() {
                 continue;
@@ -350,7 +350,7 @@ impl State {
                 .dropped_slow_consumer
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let capacity = self.limits.capacity(channel);
+        let capacity = self.limits.capacity(ch.key());
         if ch.items.len() >= capacity {
             let freed = ch.drop_expired(now, &self.metrics.dropped_expired);
             self.release(freed);
@@ -372,14 +372,14 @@ impl State {
     }
 
     /// RECV on a normal channel: a message now, or `None` after registering a waiter.
-    pub fn recv(&self, conn: &Arc<Conn>, req_id: u32, channel: &str) -> Option<Bytes> {
-        let mut ch = self.channels.entry(channel.to_owned()).or_default();
+    pub fn recv(&self, conn: &Arc<Conn>, req_id: u32, channel: String) -> Option<Bytes> {
+        let mut ch = self.channels.entry(channel).or_default();
         let (payload, freed) = ch.pop_live(Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
         if payload.is_some() {
             return payload;
         }
-        conn.waits().insert(req_id, channel.to_owned());
+        conn.waits().insert(req_id, ch.key().clone());
         ch.waiters.push_back(Waiter {
             conn: conn.clone(),
             req_id,
@@ -437,32 +437,33 @@ impl State {
     }
 
     /// GROUP_SEND: one DELIVER per connected process, normal members enqueued as SEND.
-    pub fn group_send(&self, group: &str, ttl: Duration, payload: Bytes) {
+    pub fn group_send(&self, group: &str, ttl: Duration, payload: &Bytes) {
         let now = Instant::now();
-        let mut by_proc: HashMap<String, Vec<String>> = HashMap::new();
+        let Some(mut members) = self.groups.get_mut(group) else {
+            return;
+        };
+        members.retain(|_, expires| *expires > now);
+        // ponytail: fans out under the group's shard read lock, so the member names need
+        // no copies; GROUP_ADD/DISCARD on that shard wait for it.
+        let members = members.downgrade();
+        let mut by_proc: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut normal = Vec::new();
-        if let Some(mut members) = self.groups.get_mut(group) {
-            members.retain(|_, expires| *expires > now);
-            for channel in members.keys() {
-                match split_specific(channel) {
-                    Some((proc_key, local_id)) => by_proc
-                        .entry(proc_key.to_owned())
-                        .or_default()
-                        .push(local_id.to_owned()),
-                    None => normal.push(channel.clone()),
-                }
+        for channel in members.keys() {
+            match split_specific(channel) {
+                Some((proc_key, local_id)) => by_proc.entry(proc_key).or_default().push(local_id),
+                None => normal.push(channel),
             }
         }
         for (proc_key, local_ids) in by_proc {
-            self.deliver(&proc_key, local_ids, ttl, payload.clone());
+            self.deliver(proc_key, &local_ids, ttl, payload);
         }
         for channel in normal {
             // channels_redis ignores full channels in group_send too.
-            let _ = self.send_normal(&channel, ttl, payload.clone());
+            let _ = self.send_normal(channel.clone(), ttl, payload.clone());
         }
     }
 
-    fn deliver(&self, proc_key: &str, local_ids: Vec<String>, ttl: Duration, payload: Bytes) {
+    fn deliver(&self, proc_key: &str, local_ids: &[&str], ttl: Duration, payload: &Bytes) {
         if let Some(conn) = self.procs.get(proc_key) {
             return self.push_deliver(&conn, local_ids, payload);
         }
@@ -492,9 +493,10 @@ impl State {
         }
         let expires = tutti_protocol::expiry_deadline(ttl).min(grace.until);
         grace.bytes += payload.len();
+        let local_ids = local_ids.iter().map(|id| (*id).to_owned()).collect();
         grace
             .items
-            .push_back((expires, local_ids, Bytes::copy_from_slice(&payload)));
+            .push_back((expires, local_ids, Bytes::copy_from_slice(payload)));
     }
 
     /// DELIVERs a dead connection never wrote, oldest first: back into its grace buffer,
@@ -521,7 +523,7 @@ impl State {
             // it): hand them to the new connection, behind what it already got.
             if let Some(conn) = self.procs.get(proc_key) {
                 for (local_ids, payload) in delivers {
-                    self.push_deliver(&conn, local_ids, payload);
+                    self.push_deliver(&conn, &local_ids, &payload);
                 }
             }
             return;
@@ -545,11 +547,11 @@ impl State {
         }
     }
 
-    fn push_deliver(&self, conn: &Conn, local_ids: Vec<String>, payload: Bytes) {
+    fn push_deliver<S: AsRef<str>>(&self, conn: &Conn, local_ids: &[S], payload: &[u8]) {
         let proc_key = conn.proc_key.as_str();
         // ponytail: encodes (copies) the payload once per process; write header and
         // payload as separate Bytes if profiling shows it (Phase 6).
-        if !conn.push(|| encode(&Frame::Deliver { local_ids, payload })) {
+        if !conn.push(|| encode_deliver(local_ids, payload)) {
             let n = self
                 .metrics
                 .dropped_slow_consumer
@@ -672,13 +674,16 @@ mod tests {
     #[test]
     fn queue_capacity_and_expiry() {
         let s = state(2);
-        s.send("q", MIN, Bytes::from_static(b"1")).unwrap();
-        s.send("q", MIN, Bytes::from_static(b"2")).unwrap();
-        assert_eq!(s.send("q", MIN, Bytes::new()), Err(ErrorCode::ChannelFull));
+        s.send("q".into(), MIN, Bytes::from_static(b"1")).unwrap();
+        s.send("q".into(), MIN, Bytes::from_static(b"2")).unwrap();
+        assert_eq!(
+            s.send("q".into(), MIN, Bytes::new()),
+            Err(ErrorCode::ChannelFull)
+        );
         let (c, _rx) = conn(&s, "p!");
-        assert_eq!(s.recv(&c, 1, "q").unwrap(), "1");
-        assert_eq!(s.recv(&c, 2, "q").unwrap(), "2");
-        assert!(s.recv(&c, 3, "q").is_none());
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap(), "1");
+        assert_eq!(s.recv(&c, 2, "q".into()).unwrap(), "2");
+        assert!(s.recv(&c, 3, "q".into()).is_none());
     }
 
     fn delivered(rx: &mut mpsc::Receiver<Bytes>) -> Vec<(Vec<String>, Bytes)> {
@@ -697,12 +702,18 @@ mod tests {
         let (c, _rx) = conn(&s, "p!");
         s.group_add(&c, "g", "x.p!b").unwrap();
         s.on_disconnect(&c);
-        s.send("x.p!a", MIN, Bytes::from_static(b"1")).unwrap();
-        s.group_send("g", MIN, Bytes::from_static(b"2"));
-        s.send("x.other!a", MIN, Bytes::from_static(b"never connected"))
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"1"))
             .unwrap();
+        s.group_send("g", MIN, &Bytes::from_static(b"2"));
+        s.send(
+            "x.other!a".into(),
+            MIN,
+            Bytes::from_static(b"never connected"),
+        )
+        .unwrap();
         let (_c, mut rx) = conn(&s, "p!");
-        s.send("x.p!a", MIN, Bytes::from_static(b"3")).unwrap();
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"3"))
+            .unwrap();
         let got = delivered(&mut rx);
         let payloads: Vec<_> = got.iter().map(|(_, p)| p.clone()).collect();
         assert_eq!(payloads, ["1", "2", "3"]);
@@ -714,14 +725,17 @@ mod tests {
     fn unsent_delivers_go_to_the_grace_buffer_first() {
         let s = state(10);
         let (c, mut old_rx) = conn(&s, "p!");
-        s.send("x.p!a", MIN, Bytes::from_static(b"1")).unwrap();
-        s.send("x.p!a", MIN, Bytes::from_static(b"2")).unwrap();
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"1"))
+            .unwrap();
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"2"))
+            .unwrap();
         let mut unsent = vec![];
         while let Ok(frame) = old_rx.try_recv() {
             unsent.push(frame);
         }
         s.on_disconnect(&c);
-        s.send("x.p!a", MIN, Bytes::from_static(b"3")).unwrap();
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"3"))
+            .unwrap();
         s.keep_unsent("p!", unsent);
         let (_c, mut rx) = conn(&s, "p!");
         let payloads: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
@@ -735,7 +749,7 @@ mod tests {
         let (c, _rx) = conn(&s, "p!");
         s.on_disconnect(&c);
         for payload in [&b"12"[..], b"34", b"56", b"too large"] {
-            s.send("x.p!a", MIN, Bytes::copy_from_slice(payload))
+            s.send("x.p!a".into(), MIN, Bytes::copy_from_slice(payload))
                 .unwrap();
         }
         let (c, mut rx) = conn(&s, "p!");
@@ -744,7 +758,8 @@ mod tests {
 
         s.on_disconnect(&c);
         s.sweep_at(Instant::now() + Duration::from_secs(6));
-        s.send("x.p!a", MIN, Bytes::from_static(b"late")).unwrap();
+        s.send("x.p!a".into(), MIN, Bytes::from_static(b"late"))
+            .unwrap();
         let (_c, mut rx) = conn(&s, "p!");
         assert!(
             delivered(&mut rx).is_empty(),
@@ -756,7 +771,7 @@ mod tests {
     fn disconnect_cleans_up_waiters_and_procs() {
         let s = state(10);
         let (c, _rx) = conn(&s, "p!");
-        assert!(s.recv(&c, 1, "q").is_none());
+        assert!(s.recv(&c, 1, "q".into()).is_none());
         assert_eq!(s.sizes(), (1, 1, 0));
         s.on_disconnect(&c);
         assert_eq!(s.sizes(), (0, 0, 0));
@@ -767,10 +782,10 @@ mod tests {
         let s = state(10);
         let (a, mut rx_a) = conn(&s, "a!");
         let (b, mut rx_b) = conn(&s, "b!");
-        assert!(s.recv(&a, 1, "q").is_none());
-        assert!(s.recv(&b, 2, "q").is_none());
+        assert!(s.recv(&a, 1, "q".into()).is_none());
+        assert!(s.recv(&b, 2, "q".into()).is_none());
         s.recv_cancel(&a, 1);
-        s.send("q", MIN, Bytes::from_static(b"x")).unwrap();
+        s.send("q".into(), MIN, Bytes::from_static(b"x")).unwrap();
         assert!(rx_a.try_recv().is_err());
         let frame = decode(&rx_b.try_recv().unwrap()).unwrap();
         assert_eq!(
@@ -845,14 +860,14 @@ mod tests {
             max_queued_bytes: 4,
             ..Limits::default()
         });
-        s.send("q", MIN, Bytes::from_static(b"123")).unwrap();
+        s.send("q".into(), MIN, Bytes::from_static(b"123")).unwrap();
         assert_eq!(
-            s.send("q", MIN, Bytes::from_static(b"45")),
+            s.send("q".into(), MIN, Bytes::from_static(b"45")),
             Err(ErrorCode::LimitExceeded)
         );
         let (c, _rx) = conn(&s, "c!");
-        assert_eq!(s.recv(&c, 1, "q").unwrap(), "123");
-        s.send("q", MIN, Bytes::from_static(b"45")).unwrap();
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap(), "123");
+        s.send("q".into(), MIN, Bytes::from_static(b"45")).unwrap();
         s.flush().unwrap();
         assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);
     }
@@ -868,7 +883,7 @@ mod tests {
             grace_max_bytes: 0,
             ..Limits::default()
         });
-        s.send("q", Duration::ZERO, Bytes::new()).unwrap();
+        s.send("q".into(), Duration::ZERO, Bytes::new()).unwrap();
         let (gc, _grx) = conn(&s, "gc!");
         s.group_add(&gc, "g", "q").unwrap();
         assert_eq!(s.sizes(), (1, 1, 1));

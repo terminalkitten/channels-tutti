@@ -36,5 +36,9 @@ tempfile.workspace = true
 name = "fan_out"
 harness = false
 
+[[bench]]
+name = "send"
+harness = false
+
 [lints]
 workspace = true

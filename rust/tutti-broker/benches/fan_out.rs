@@ -29,7 +29,7 @@ fn fan_out(c: &mut Criterion) {
         let payload = Bytes::from(vec![7u8; 64]);
         g.bench_with_input(BenchmarkId::from_parameter(procs), &procs, |b, _| {
             b.iter(|| {
-                state.group_send("room", Duration::from_secs(60), black_box(payload.clone()));
+                state.group_send("room", Duration::from_secs(60), black_box(&payload));
                 for rx in &mut outboxes {
                     while rx.try_recv().is_ok() {}
                 }

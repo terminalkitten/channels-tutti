@@ -267,16 +267,7 @@ pub fn encode(frame: &Frame) -> Bytes {
             w.uint((*req_id).into()).uint(*code as u64).str(message);
             w
         }
-        Frame::Deliver { local_ids, payload } => {
-            let ids_len: usize = local_ids.iter().map(|id| id.len() + 2).sum();
-            let mut w = W::new(op::DELIVER, 2, ids_len + payload.len());
-            ok(wr::write_array_len(&mut w.0, len_u32(local_ids.len())));
-            for id in local_ids {
-                w.str(id);
-            }
-            w.bin(payload);
-            w
-        }
+        Frame::Deliver { local_ids, payload } => return encode_deliver(local_ids, payload),
         Frame::RecvResult { req_id, payload } => {
             let mut w = W::new(op::RECV_RESULT, 2, payload.len());
             w.uint((*req_id).into()).bin(payload);
@@ -288,6 +279,18 @@ pub fn encode(frame: &Frame) -> Bytes {
             w
         }
     };
+    Bytes::from(w.0)
+}
+
+/// Encodes a DELIVER frame body from borrowed parts, as `encode(&Frame::Deliver { .. })`.
+pub fn encode_deliver<S: AsRef<str>>(local_ids: &[S], payload: &[u8]) -> Bytes {
+    let ids_len: usize = local_ids.iter().map(|id| id.as_ref().len() + 2).sum();
+    let mut w = W::new(op::DELIVER, 2, ids_len + payload.len());
+    ok(wr::write_array_len(&mut w.0, len_u32(local_ids.len())));
+    for id in local_ids {
+        w.str(id.as_ref());
+    }
+    w.bin(payload);
     Bytes::from(w.0)
 }
 
