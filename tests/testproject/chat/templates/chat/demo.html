@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tutti realtime demo</title>
+  <style>
+    :root { --accent: #7c5cbf; --good: #2e9e5b; --bad: #c8463c; --ink: #222; --muted: #777; --line: #e6e3ec; }
+    * { box-sizing: border-box; }
+    body { font: 15px/1.4 system-ui, sans-serif; color: var(--ink); background: #fafafc; max-width: 64rem; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+    .layer { display: inline-block; background: var(--accent); color: #fff; border-radius: 1rem; padding: .1rem .7rem; font-size: .9rem; vertical-align: middle; margin-left: .5rem; }
+    .muted { color: var(--muted); font-size: .9rem; }
+    form { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: end; margin: 1.25rem 0; }
+    label { display: flex; flex-direction: column; font-size: .8rem; color: var(--muted); gap: .2rem; }
+    input, select { font: inherit; width: 7.5rem; padding: .3rem .4rem; border: 1px solid #ccc; border-radius: .3rem; background: #fff; }
+    button { font: inherit; padding: .4rem 1.1rem; border-radius: .3rem; border: 1px solid var(--accent); background: #fff; color: var(--accent); cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; }
+    button:disabled { opacity: .4; cursor: default; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin-bottom: 1rem; }
+    .stat { background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .7rem; }
+    .stat b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .stat span { font-size: .75rem; color: var(--muted); }
+    .good { color: var(--good); } .bad { color: var(--bad); }
+    .panels { display: grid; grid-template-columns: 1fr 1.4fr; gap: 1rem; }
+    @media (max-width: 50rem) { .panels { grid-template-columns: 1fr; } }
+    .panel { background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .7rem; }
+    .panel h2 { font-size: .85rem; font-weight: 600; margin: 0 0 .5rem; color: var(--muted); }
+    canvas { display: block; width: 100%; height: 16rem; }
+    #error { color: var(--bad); }
+  </style>
+</head>
+<body>
+  <h1>Tutti realtime demo <span class="layer">{{ layer }}</span></h1>
+  <p class="muted">
+    Opens real WebSockets, each in a random room. Blast makes the server <code>group_send</code> to random rooms as fast as it can.
+    Add <code>?peer=8001</code> to spread clients over both server processes. <a href="/chat/lobby/">Chat</a>
+  </p>
+  <form id="controls">
+    <label>Clients <input id="clients" type="number" min="1" max="500" value="200"></label>
+    <label>Rooms <input id="rooms" type="number" min="1" max="1000" value="20"></label>
+    <label>Messages per blast <input id="messages" type="number" min="1" max="100000" value="2000"></label>
+    <label>Payload
+      <select id="size">
+        <option value="16">16 B</option>
+        <option value="256" selected>256 B</option>
+        <option value="1024">1 KiB</option>
+        <option value="4096">4 KiB</option>
+        <option value="16384">16 KiB</option>
+      </select>
+    </label>
+    <button id="connect" type="button">Connect</button>
+    <button id="blast" type="button" class="primary" disabled>Blast</button>
+    <span id="status" class="muted"></span>
+  </form>
+  <p id="error" role="alert"></p>
+  <div class="stats">
+    <div class="stat"><b id="s-clients">0</b><span>clients connected</span></div>
+    <div class="stat"><b id="s-sent">–</b><span>messages sent</span></div>
+    <div class="stat"><b id="s-expected">–</b><span>expected deliveries</span></div>
+    <div class="stat"><b id="s-received">–</b><span>received</span></div>
+    <div class="stat"><b id="s-lost">–</b><span>lost</span></div>
+    <div class="stat"><b id="s-duration">–</b><span>duration (to last delivery)</span></div>
+    <div class="stat"><b id="s-send">–</b><span>server send time</span></div>
+    <div class="stat"><b id="s-rate">–</b><span>deliveries/s, peak</span></div>
+    <div class="stat"><b id="s-p50">–</b><span>latency p50, last 2 s</span></div>
+    <div class="stat"><b id="s-p99">–</b><span>latency p99, last 2 s</span></div>
+  </div>
+  <div class="panels">
+    <div class="panel"><h2>Clients (one dot each, lights up on delivery)</h2><canvas id="dots"></canvas></div>
+    <div class="panel"><h2>Deliveries per second, last 10 s</h2><canvas id="chart"></canvas></div>
+  </div>
+  <p class="muted">
+    Latency is the browser's receive time minus the server's send time; both clocks are this machine's, so it's only meaningful locally.
+    Lost counts deliveries that didn't arrive within 2 s of the last one, e.g. dropped by a full channel (capacity).
+  </p>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const peer = new URLSearchParams(location.search).get("peer");
+    const hosts = [location.host, ...(peer ? [`${location.hostname}:${peer}`] : [])];
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const BUCKET_MS = 100, BUCKETS = 100, SETTLE_MS = 2000, RING = 8192;
+
+    let clients = [];
+    let roomCount = 0;
+    let run = null;
+    const counts = new Float64Array(BUCKETS), stamps = new Float64Array(BUCKETS).fill(-1);
+    const ringLatency = new Float64Array(RING), ringAt = new Float64Array(RING);
+    let ringNext = 0;
+
+    function connect() {
+      for (const c of clients) c.ws.close();
+      $("error").textContent = "";
+      const n = Math.max(1, Math.min(500, +$("clients").value || 1));
+      roomCount = Math.max(1, Math.min(1000, +$("rooms").value || 1));
+      clients = Array.from({ length: n }, (_, i) => {
+        const room = Math.floor(Math.random() * roomCount);
+        const c = { room, state: "connecting", flash: 0 };
+        c.ws = new WebSocket(`${scheme}://${hosts[i % hosts.length]}/ws/demo/r${room}/`);
+        c.ws.onopen = () => { c.state = "open"; updateClients(); };
+        c.ws.onclose = () => { c.state = "closed"; updateClients(); };
+        c.ws.onmessage = (e) => receive(c, JSON.parse(e.data));
+        return c;
+      });
+      updateClients();
+    }
+
+    function updateClients() {
+      const open = clients.filter((c) => c.state === "open").length;
+      const closed = clients.filter((c) => c.state === "closed").length;
+      $("s-clients").textContent = open;
+      $("status").textContent = `${open} open` + (closed ? `, ${closed} closed` : "") +
+        ` over ${hosts.join(" + ")}`;
+      $("blast").disabled = open === 0;
+    }
+
+    function blast() {
+      const open = clients.filter((c) => c.state === "open");
+      const members = new Array(roomCount).fill(0);
+      for (const c of open) members[c.room]++;
+      run = { start: Date.now(), last: null, received: 0, members, done: null, expected: null, finished: false,
+              histogram: new Uint32Array(10001) };
+      $("error").textContent = "";
+      $("blast").disabled = true;
+      open[0].ws.send(JSON.stringify({ blast: {
+        messages: +$("messages").value, rooms: roomCount, size: +$("size").value,
+      } }));
+    }
+
+    function receive(client, m) {
+      if (m.error) { $("error").textContent = m.error; $("blast").disabled = false; run = null; return; }
+      if (m.done) {
+        if (run) {
+          run.done = m.done;
+          run.expected = m.done.per_room.reduce((sum, sent, room) => sum + sent * run.members[room], 0);
+        }
+        return;
+      }
+      const now = Date.now(), latency = Math.max(0, now - m.sent);
+      client.flash = 1;
+      const bucket = Math.floor(now / BUCKET_MS), i = bucket % BUCKETS;
+      if (stamps[i] !== bucket) { stamps[i] = bucket; counts[i] = 0; }
+      counts[i]++;
+      ringLatency[ringNext] = latency; ringAt[ringNext] = now; ringNext = (ringNext + 1) % RING;
+      if (run && !run.finished) {
+        run.received++;
+        run.last = now;
+        run.histogram[Math.min(10000, Math.round(latency))]++;
+      }
+    }
+
+    function percentile(sorted, p) {
+      return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : NaN;
+    }
+
+    const fmt = (n) => Number.isFinite(n) ? Math.round(n).toLocaleString("en") : "–";
+    const ms = (n) => Number.isFinite(n) ? (n < 10 ? n.toFixed(1) : fmt(n)) + " ms" : "–";
+
+    function setCanvas(canvas) {
+      const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      return [ctx, w, h];
+    }
+
+    function drawDots(dt) {
+      const [ctx, w, h] = setCanvas($("dots"));
+      const n = clients.length;
+      if (!n) return;
+      const cols = Math.ceil(Math.sqrt(n * w / h)), rows = Math.ceil(n / cols);
+      const cell = Math.min(w / cols, h / rows), r = cell * 0.36;
+      const decay = Math.exp(-dt / 180);
+      clients.forEach((c, i) => {
+        const x = (i % cols + 0.5) * cell, y = (Math.floor(i / cols) + 0.5) * cell;
+        ctx.beginPath();
+        ctx.arc(x, y, r * (1 + 0.25 * c.flash), 0, 2 * Math.PI);
+        if (c.state === "open") {
+          const t = c.flash;
+          ctx.fillStyle = `rgb(${230 - 106 * t}, ${227 - 135 * t}, ${236 - 45 * t})`;
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = c.state === "closed" ? "#e3b5b1" : "#ddd";
+          ctx.stroke();
+        }
+        c.flash *= decay;
+      });
+    }
+
+    function drawChart(now) {
+      const [ctx, w, h] = setCanvas($("chart"));
+      const current = Math.floor(now / BUCKET_MS);
+      const values = [];
+      for (let b = current - BUCKETS; b < current; b++) {
+        const i = b % BUCKETS;
+        values.push(stamps[i] === b ? counts[i] * 1000 / BUCKET_MS : 0);
+      }
+      const peak = Math.max(...values);
+      const step = 10 ** Math.floor(Math.log10(Math.max(peak, 10)));
+      const top = Math.ceil(Math.max(peak, 10) / step) * step;
+      const left = 52, bottom = h - 18;
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.fillStyle = "#999";
+      ctx.strokeStyle = "#eee";
+      for (const f of [0, 0.5, 1]) {
+        const y = bottom - f * (bottom - 6);
+        ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.fillText(fmt(top * f), 0, y + 4);
+      }
+      ctx.fillText("−10 s", left, h - 2);
+      ctx.fillText("now", w - 22, h - 2);
+      const x = (k) => left + (k / (values.length - 1)) * (w - left);
+      const y = (v) => bottom - (v / top) * (bottom - 6);
+      ctx.beginPath();
+      ctx.moveTo(x(0), bottom);
+      values.forEach((v, k) => ctx.lineTo(x(k), y(v)));
+      ctx.lineTo(x(values.length - 1), bottom);
+      ctx.fillStyle = "rgba(124, 92, 191, 0.15)";
+      ctx.fill();
+      ctx.beginPath();
+      values.forEach((v, k) => (k ? ctx.lineTo(x(k), y(v)) : ctx.moveTo(x(k), y(v))));
+      ctx.strokeStyle = "#7c5cbf";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      return peak;
+    }
+
+    function histogramPercentile(histogram, total, p) {
+      let seen = 0;
+      for (let i = 0; i < histogram.length; i++) if ((seen += histogram[i]) > p * total) return i;
+      return NaN;
+    }
+
+    let lastFrame = performance.now(), lastStats = 0, peakRate = 0;
+    function frame(t) {
+      const now = Date.now();
+      drawDots(t - lastFrame);
+      lastFrame = t;
+      const rate = drawChart(now);
+      if (run && !run.finished) peakRate = Math.max(peakRate, rate);
+      if (run && run.done && !run.finished &&
+          (run.received >= run.expected || now - (run.last ?? run.start) > SETTLE_MS)) {
+        run.finished = true;
+        $("blast").disabled = false;
+      }
+      if (t - lastStats > 100) {
+        lastStats = t;
+        const recent = [];
+        for (let i = 0; i < RING; i++) if (ringAt[i] > now - 2000) recent.push(ringLatency[i]);
+        recent.sort((a, b) => a - b);
+        $("s-p50").textContent = ms(percentile(recent, 0.5));
+        $("s-p99").textContent = ms(percentile(recent, 0.99));
+        if (run) showRun(run);
+      }
+      requestAnimationFrame(frame);
+    }
+
+    function showRun(run) {
+      $("s-sent").textContent = run.done ? fmt(run.done.sent) : "sending…";
+      $("s-expected").textContent = run.done ? fmt(run.expected) : "–";
+      $("s-received").textContent = fmt(run.received);
+      const lost = run.finished ? run.expected - run.received : NaN;
+      $("s-lost").textContent = run.finished ? fmt(lost) : "–";
+      $("s-lost").className = run.finished ? (lost ? "bad" : "good") : "";
+      $("s-received").className = run.finished && !lost ? "good" : "";
+      const duration = (run.last ?? Date.now()) - run.start;
+      $("s-duration").textContent = run.last ? ms(duration) : "–";
+      $("s-send").textContent = run.done ? ms(run.done.elapsed) : "–";
+      $("s-rate").textContent = fmt(peakRate);
+      if (run.finished && run.received) {
+        const p50 = histogramPercentile(run.histogram, run.received, 0.5);
+        const p99 = histogramPercentile(run.histogram, run.received, 0.99);
+        $("status").textContent = `Blast: ${fmt(run.received / duration * 1000)} deliveries/s, ` +
+          `latency p50 ${ms(p50)}, p99 ${ms(p99)}`;
+      }
+    }
+
+    $("connect").onclick = connect;
+    $("blast").onclick = () => { peakRate = 0; blast(); };
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

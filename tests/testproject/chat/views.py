@@ -11,6 +11,10 @@ def room(request: HttpRequest, room: str) -> HttpResponse:
     return render(request, "chat/room.html", {"room": room, "layer": settings.TEST_LAYER})
 
 
+def demo(request: HttpRequest) -> HttpResponse:
+    return render(request, "chat/demo.html", {"layer": settings.TEST_LAYER})
+
+
 @csrf_exempt
 def trigger(request: HttpRequest, room: str) -> JsonResponse:
     """Sends ``?text=`` (GET) or the body (POST) to a room from a plain sync view."""

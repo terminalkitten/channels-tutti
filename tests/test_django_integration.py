@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 from asgiref.sync import async_to_sync
@@ -120,6 +121,27 @@ async def test_stream_ordering(layer: Any) -> None:
     await disconnect(*viewers)
 
 
+async def test_demo_blast_reaches_room_members(layer: Any) -> None:
+    members = [await connect("/ws/demo/r0/") for _ in range(3)]
+    elsewhere = await connect("/ws/demo/r9/")
+
+    await members[0].send_json_to({"blast": {"messages": 50, "rooms": 1, "size": 8}})
+
+    blaster = [await members[0].receive_json_from() for _ in range(51)]
+    assert [m["done"] for m in blaster if "done" in m] == [
+        {"sent": 50, "elapsed": ANY, "per_room": [50]}
+    ]
+    assert sorted(m["seq"] for m in blaster if "seq" in m) == list(range(50))
+    for member in members[1:]:
+        seqs = [(await member.receive_json_from())["seq"] for _ in range(50)]
+        assert sorted(seqs) == list(range(50))
+    assert await elsewhere.receive_nothing()
+
+    await members[1].send_json_to({"blast": {"messages": 0, "rooms": 1, "size": 8}})
+    assert "error" in await members[1].receive_json_from()
+    await disconnect(*members, elsewhere)
+
+
 async def test_worker_channel(layer: Any) -> None:
     workers = [
         asyncio.create_task(Worker(application, [WORKER_CHANNEL], layer).arun()) for _ in range(2)
@@ -180,3 +202,9 @@ def test_room_page(client: Any) -> None:
     response = client.get("/chat/lobby/")
     assert response.status_code == 200
     assert b"/ws/chat/" in response.content
+
+
+def test_demo_page(client: Any) -> None:
+    response = client.get("/demo/")
+    assert response.status_code == 200
+    assert b"/ws/demo/" in response.content

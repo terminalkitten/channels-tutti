@@ -44,4 +44,5 @@ From a checkout, with Rust, [uv](https://docs.astral.sh/uv/) and [just](https://
 ```sh
 just testproject            # broker + chat demo at http://127.0.0.1:8000/chat/lobby/
 just testproject daphne     # the same on Daphne; also granian
+# then open http://127.0.0.1:8000/demo/?peer=8001 for the realtime performance demo
 ```
