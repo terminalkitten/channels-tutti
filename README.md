@@ -119,6 +119,8 @@ volumes:
    drops, the broker keeps its messages for a short grace period and replays them on
    reconnect. Messages already written to the dropped socket but never read are lost,
    not resent, so nothing arrives twice.
+6. `new_channel` raises `ValueError` for a prefix that isn't a valid channel name.
+   channels_redis accepts it and fails later, when the channel is used.
 
 ## Develop
 

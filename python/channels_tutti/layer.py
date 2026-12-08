@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import weakref
 from collections.abc import Iterable
 from typing import Any
 
@@ -38,14 +39,17 @@ class TuttiLayer(BaseChannelLayer):
         connect_timeout: float = 5.0,
     ) -> None:
         super().__init__(expiry=expiry, capacity=capacity, channel_capacity=channel_capacity)
-        assert isinstance(prefix, str), "Prefix must be unicode"  # noqa: S101 (as channels_redis)
+        assert isinstance(prefix, str), "Prefix must be unicode"  # noqa: S101
         self.hosts = [hosts] if isinstance(hosts, str) else list(hosts)
         self.prefix = prefix
         self.group_expiry = group_expiry
         self._wire_prefix = f"{prefix}." if prefix else ""
         self._ttl_ms = int(expiry * 1000)
-        # ponytail: an LRU of 4096 names covers a process's live consumers; failures aren't cached.
-        check = super().require_valid_channel_name
+        if not 0 < self._ttl_ms < 2**32:
+            raise ValueError(f"expiry must be between 0.001 and 4294967 seconds, not {expiry}")
+        # An LRU of 4096 names covers a process's live consumers; failures aren't cached.
+        # The proxy keeps the cache from holding the layer alive.
+        check = functools.partial(BaseChannelLayer.require_valid_channel_name, weakref.proxy(self))
         self._checked_channel = functools.lru_cache(maxsize=4096)(check)
         self._client = Client(
             self.hosts,
@@ -56,7 +60,7 @@ class TuttiLayer(BaseChannelLayer):
         )
         settings = {
             "capacity": capacity,
-            "channel_capacity": channel_capacity,
+            "channel_capacity": channel_capacity or None,
             "group_expiry": group_expiry,
         }
         overrides = [name for name, value in settings.items() if value != _BROKER_DEFAULTS[name]]

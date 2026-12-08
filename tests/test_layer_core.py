@@ -1,5 +1,7 @@
 import asyncio
+import gc
 import time
+import weakref
 
 import pytest
 from channels.exceptions import ChannelFull
@@ -172,3 +174,26 @@ async def test_stats_and_str(tutti_layer):
     assert stats["pending"] == 0
     assert stats["proc_key"].endswith("!")
     assert str(tutti_layer).startswith("TuttiLayer(hosts=['unix://")
+
+
+@pytest.mark.parametrize("expiry", [0, 2**32 / 1000])
+def test_out_of_range_expiry_fails_at_construction(expiry):
+    with pytest.raises(ValueError, match="expiry must be between"):
+        TuttiLayer(hosts=["unix:///nonexistent"], expiry=expiry)
+
+
+def test_empty_channel_capacity_is_not_reported_as_a_broker_override(caplog):
+    TuttiLayer(hosts=["unix:///nonexistent"], channel_capacity={})
+    assert "enforced by the Tutti broker" not in caplog.text
+
+
+def test_name_cache_does_not_keep_the_layer_alive():
+    layer = TuttiLayer(hosts=["unix:///nonexistent"])
+    layer.require_valid_channel_name("worker")
+    ref = weakref.ref(layer)
+    del layer
+    gc.disable()
+    try:
+        assert ref() is None
+    finally:
+        gc.enable()
