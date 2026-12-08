@@ -21,7 +21,7 @@ autogenerate = "guides"
 
 [[sidebar]]
 label = "Reference"
-items = ["PROTOCOL.md", "DECISIONS.md", "BENCHMARKS.md", "SECURITY.md", "RELEASING.md"]
+items = ["PROTOCOL.md", "BENCHMARKS.md", "SECURITY.md", "RELEASING.md"]
 
 [[sidebar]]
 label = "Links"

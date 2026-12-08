@@ -19,7 +19,7 @@ This file is the single source of truth for the wire protocol. Any protocol chan
 client connects (TLS handshake first if enabled)
 broker → CHALLENGE [0x80, protocol_version:u16, nonce:bin(32)]
 client → HELLO     [0x01, protocol_version:u16, proc_key:str, auth:bin]
-                   auth = empty bin (reserved; see ADR-016)
+                   auth = empty bin (reserved)
 broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u32]
      or  GOODBYE   [0x87, reason:str] and close
 ```

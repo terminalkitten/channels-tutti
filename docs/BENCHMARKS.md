@@ -100,7 +100,7 @@ CPU is the broker's (or Redis's) CPU time per delivery.
 
 ## Micro-benchmarks (criterion)
 
-### Frame envelope: msgpack against a fixed binary layout (ADR-010)
+### Frame envelope: msgpack against a fixed binary layout
 
 A SEND frame, encode and decode, by payload size. Median time.
 
@@ -111,7 +111,7 @@ A SEND frame, encode and decode, by payload size. Median time.
 | 16 KiB | 430 ns | 388 ns | 58 ns | 44 ns |
 
 The fixed layout saves 13 to 17 ns per frame. Against a 70 µs round trip that is about
-0.02%, so the envelope stays msgpack (ADR-010).
+0.02%, so the envelope stays msgpack.
 
 ### Broker group_send to 10,000 members
 

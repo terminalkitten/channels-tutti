@@ -1,7 +1,7 @@
 //! Channel, group and process key names.
 //!
 //! Ports the Channels rules from `channels.layers.BaseChannelLayer`, restricted to
-//! ASCII (see ADR-007 in `docs/DECISIONS.md`):
+//! ASCII:
 //!
 //! - channel: `^[a-zA-Z\d\-_.]+(\![\d\w\-_.]*)?$`, length < 100
 //! - group: `^[a-zA-Z\d\-_.]+$`, length < 100
@@ -9,8 +9,7 @@
 //!
 //! A specific channel is `[prefix.]token!local_id`, like channels_redis'
 //! `f"{prefix}.{client_prefix}!{uuid}"`. Its process key is `token!`: the part after the
-//! last `.` before the `!`, so one process owns specific channels under any prefix
-//! (ADR-011).
+//! last `.` before the `!`, so one process owns specific channels under any prefix.
 
 /// Names must be shorter than this (Channels' `MAX_NAME_LENGTH`).
 pub const MAX_NAME_LENGTH: usize = 100;
@@ -98,7 +97,7 @@ mod tests {
 
     #[test]
     fn stricter_than_channels() {
-        // Channels accepts these through Python's Unicode `\w` and `$`; we don't (ADR-007).
+        // Channels accepts these through Python's Unicode `\w` and `$`; we don't.
         assert!(!is_valid_channel("specific.abc!é"));
         assert!(!is_valid_channel("worker\n"));
         assert!(!is_valid_group("chat\n"));

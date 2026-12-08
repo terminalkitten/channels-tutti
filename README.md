@@ -142,7 +142,6 @@ just check                                 # everything CI runs
 just bench --quick                         # benchmarks (needs `just redis`)
 ```
 
-The wire protocol is in [docs/PROTOCOL.md](docs/PROTOCOL.md), design decisions
-are in [docs/DECISIONS.md](docs/DECISIONS.md), benchmarks are in
+The wire protocol is in [docs/PROTOCOL.md](docs/PROTOCOL.md), benchmarks are in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md), and releasing is in
 [docs/RELEASING.md](docs/RELEASING.md).

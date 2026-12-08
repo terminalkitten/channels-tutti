@@ -1,7 +1,7 @@
 """Regenerate names.tsv from Channels' own validators.
 
 Run from the repo root: uv run python rust/tutti-protocol/tests/fixtures/gen_names.py
-Only ASCII names without tabs or newlines: Tutti is deliberately stricter there (ADR-007).
+Only ASCII names without tabs or newlines: Tutti is deliberately stricter there.
 """
 
 from pathlib import Path

@@ -16,7 +16,7 @@ decided by the transport:
 - **TCP with mTLS**: only clients presenting a certificate signed by the CA given in
   `--tls-client-ca`.
 
-There is no shared-secret authentication (ADR-016). Plain TCP has no protection at all:
+There is no shared-secret authentication. Plain TCP has no protection at all:
 anyone who can reach the port can read and send every message.
 
 ## Deployment recipes
