@@ -3,7 +3,7 @@ title: Tutti
 description: A fast Rust-powered channel layer for Django Channels.
 ---
 
-Tutti is a Rust broker plus a Rust/PyO3 client, talking over a small length-prefixed msgpack
+Tutti is a Rust broker plus a Python client, talking over a small length-prefixed msgpack
 protocol on TCP or Unix sockets. It's a drop-in replacement for `channels_redis`: Django code
 doesn't change, only `CHANNEL_LAYERS` does.
 
