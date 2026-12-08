@@ -24,7 +24,7 @@ async def test_new_channel_routes_under_any_prefix(tutti_layer_factory):
 
 async def test_receive_on_another_process_channel_is_refused(tutti_layer_factory):
     a, b = tutti_layer_factory(), tutti_layer_factory()
-    with pytest.raises(AssertionError, match="Wrong client prefix"):
+    with pytest.raises(ValueError, match="Wrong client prefix"):
         await a.receive(await b.new_channel())
 
 
@@ -97,12 +97,12 @@ async def test_undecodable_queued_message_fails_its_receive_only(tutti_layer_fac
 
 
 async def test_non_dict_messages_are_refused(tutti_layer):
-    with pytest.raises(AssertionError):
+    with pytest.raises(TypeError, match="not a dict"):
         await tutti_layer.send("worker", ["not", "a", "dict"])
 
 
 async def test_reserved_message_key_is_refused(tutti_layer):
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="reserved"):
         await tutti_layer.send("worker", {"type": "x", "__asgi_channel__": "worker"})
 
 

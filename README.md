@@ -127,6 +127,10 @@ volumes:
    Channels' exact check.
 7. `new_channel` raises `ValueError` for a prefix that isn't a valid channel name.
    channels_redis accepts it and fails later, when the channel is used.
+8. Bad arguments raise `TypeError` or `ValueError` where channels_redis uses `assert`,
+   so the checks still run under `python -O`: a non-dict message or a non-str prefix
+   raises `TypeError`, and a reserved message key or another process's channel raises
+   `ValueError`.
 
 ## Develop
 

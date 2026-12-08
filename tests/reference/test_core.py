@@ -188,6 +188,7 @@ async def test_reject_bad_channel(channel_layer):
         await channel_layer.receive("=+135!")
 
 
+@pytest.mark.deviation(8)
 async def test_reject_bad_client_prefix(channel_layer):
     """
     Makes sure receiving on a non-prefixed local channel is not allowed.

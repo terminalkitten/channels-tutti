@@ -43,7 +43,7 @@ Status values: `ported`, `ported (adapted: reason)`, `not applicable: reason`, `
 | test_core.py | `test_process_local_send_receive` | ported |
 | test_core.py | `test_multi_send_receive` | ported |
 | test_core.py | `test_reject_bad_channel` | ported |
-| test_core.py | `test_reject_bad_client_prefix` | ported |
+| test_core.py | `test_reject_bad_client_prefix` | xfail: deviation #8 (Tutti raises `ValueError`, not `AssertionError`) |
 | test_core.py | `test_groups_basic` | ported |
 | test_core.py | `test_groups_channel_full` | ported |
 | test_core.py | `test_groups_multiple_hosts` | ported (adapted: one host/broker instead of 10 Redis databases; sharding across Redis hosts is channels_redis-specific, the group assertions are unchanged) |

@@ -14,5 +14,5 @@ def test_layer_accepts_config():
 
 
 def test_prefix_must_be_a_str():
-    with pytest.raises(AssertionError, match="Prefix must be unicode"):
+    with pytest.raises(TypeError, match="Prefix must be unicode"):
         TuttiLayer(prefix=b"asgi")  # ty: ignore[invalid-argument-type]

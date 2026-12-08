@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted there. `require_valid_channel_name` still gives Channels' exact check.
 - A `receive` for a message already queued returns it directly, without creating and
   awaiting an asyncio future: about 420 ns instead of 900 ns.
+- Bad arguments raise `TypeError` or `ValueError` instead of failing an `assert`, so the
+  checks also run under `python -O`.
 - Removed `close_pools()`, a no-op kept for channels_redis code. Call `close()` instead.
 
 ### Fixed

@@ -34,7 +34,8 @@ class TuttiLayer(BaseChannelLayer):
         connect_timeout: float = 5.0,
     ) -> None:
         super().__init__(expiry=expiry, capacity=capacity, channel_capacity=channel_capacity)
-        assert isinstance(prefix, str), "Prefix must be unicode"  # noqa: S101
+        if not isinstance(prefix, str):
+            raise TypeError("Prefix must be unicode")
         self.hosts = [hosts] if isinstance(hosts, str) else list(hosts)
         self.prefix = prefix
         self.group_expiry = group_expiry
@@ -66,14 +67,16 @@ class TuttiLayer(BaseChannelLayer):
         return name if "!" in name else self._wire_prefix + name
 
     async def send(self, channel: str, message: dict[str, Any]) -> None:
-        assert isinstance(message, dict), "message is not a dict"  # noqa: S101 (as channels_redis)
-        assert "__asgi_channel__" not in message  # noqa: S101
+        if not isinstance(message, dict):
+            raise TypeError("message is not a dict")
+        if "__asgi_channel__" in message:
+            raise ValueError("__asgi_channel__ is a reserved message key")
         await self._client.send(self._wire(channel), message, self._ttl_ms)
 
     async def receive(self, channel: str) -> dict[str, Any]:
         # The Rust client checks the name: no regex on the hot path.
-        if "!" in channel:
-            assert self._client.owns(channel), "Wrong client prefix"  # noqa: S101
+        if "!" in channel and not self._client.owns(channel):
+            raise ValueError("Wrong client prefix")
         wire = self._wire(channel)
         message = self._client.receive_now(wire)
         if message is not None:
@@ -108,8 +111,6 @@ class TuttiLayer(BaseChannelLayer):
         await self._client.flush()
 
     async def close(self) -> None:
-        """Closes the broker connection. The reconnect gets a new process key, so older
-        specific channels stop routing here."""
         await self._client.close()
 
     def stats(self) -> dict[str, Any]:
