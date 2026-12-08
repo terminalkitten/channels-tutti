@@ -33,11 +33,13 @@ pub struct Client {
 }
 
 impl Client {
-    fn core(&self) -> Arc<client::Client> {
-        self.core.get_or_init(|| {
-            let handle = runtime::handle();
+    fn core(&self) -> PyResult<Arc<client::Client>> {
+        self.core.get_or_try_init(|| {
+            let handle = runtime::try_handle().map_err(|e| {
+                PyRuntimeError::new_err(format!("can't start the tokio runtime: {e}"))
+            })?;
             let _in_runtime = handle.enter();
-            client::Client::start(self.cfg.clone())
+            Ok(client::Client::start(self.cfg.clone()))
         })
     }
 }
@@ -454,20 +456,20 @@ impl Client {
 
     /// This process's key (`token!`): specific channels whose token matches are ours.
     #[getter]
-    fn proc_key(&self) -> String {
-        self.core().proc_key()
+    fn proc_key(&self) -> PyResult<String> {
+        Ok(self.core()?.proc_key())
     }
 
     /// True if `channel` is a specific channel of this process. Raises Channels'
     /// `TypeError` for an invalid name.
     fn owns(&self, channel: &str) -> PyResult<bool> {
         check_channel(channel)?;
-        Ok(self.core().owns(channel))
+        Ok(self.core()?.owns(channel))
     }
 
     #[pyo3(signature = (prefix = "specific"))]
     fn new_channel<'py>(&self, py: Python<'py>, prefix: &str) -> PyResult<Bound<'py, PyAny>> {
-        let core = self.core();
+        let core = self.core()?;
         check_channel(&core.channel_name(prefix))?;
         let prefix = prefix.to_owned();
         future_into_py::<ProcRuntime, _, _>(py, async move {
@@ -484,7 +486,7 @@ impl Client {
     ) -> PyResult<Bound<'py, PyAny>> {
         check_channel(&channel)?;
         let payload = encode_message(message)?;
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move {
             core.send(channel, payload, ttl_ms).await.map_err(to_py)
         })
@@ -499,7 +501,7 @@ impl Client {
         channel: &str,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         check_channel(channel)?;
-        let core = self.core();
+        let core = self.core()?;
         if channel.contains('!') && !core.owns(channel) {
             return Err(PyValueError::new_err("Wrong client prefix"));
         }
@@ -513,7 +515,7 @@ impl Client {
     /// message goes back to the front of its channel instead.
     fn receive<'py>(&self, py: Python<'py>, channel: String) -> PyResult<Bound<'py, PyAny>> {
         check_channel(&channel)?;
-        let core = self.core();
+        let core = self.core()?;
         static GET_RUNNING_LOOP: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
         let event_loop = GET_RUNNING_LOOP
             .import(py, "asyncio", "get_running_loop")?
@@ -547,7 +549,7 @@ impl Client {
     ) -> PyResult<Bound<'py, PyAny>> {
         check_group(&group)?;
         check_channel(&channel)?;
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move {
             core.group_add(group, channel).await.map_err(to_py)
         })
@@ -561,7 +563,7 @@ impl Client {
     ) -> PyResult<Bound<'py, PyAny>> {
         check_group(&group)?;
         check_channel(&channel)?;
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move {
             core.group_discard(group, channel).await.map_err(to_py)
         })
@@ -576,14 +578,14 @@ impl Client {
     ) -> PyResult<Bound<'py, PyAny>> {
         check_group(&group)?;
         let payload = encode_message(message)?;
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move {
             core.group_send(group, payload, ttl_ms).await.map_err(to_py)
         })
     }
 
     fn flush<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move { core.flush().await.map_err(to_py) })
     }
 
@@ -600,7 +602,7 @@ impl Client {
     /// after its `receive` future already held the message.
     fn put_back(&self, channel: &str, message: &Bound<'_, PyAny>) -> PyResult<()> {
         check_channel(channel)?;
-        self.core().put_back(channel, encode_message(message)?);
+        self.core()?.put_back(channel, encode_message(message)?);
         Ok(())
     }
 
@@ -609,7 +611,7 @@ impl Client {
     #[pyo3(signature = (hold = 0.0))]
     fn _reconnect<'py>(&self, py: Python<'py>, hold: f64) -> PyResult<Bound<'py, PyAny>> {
         let hold = seconds("hold", hold)?;
-        let core = self.core();
+        let core = self.core()?;
         future_into_py::<ProcRuntime, _, _>(py, async move {
             core.bounce(hold).await;
             Ok(())
@@ -617,7 +619,7 @@ impl Client {
     }
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let core = self.core();
+        let core = self.core()?;
         let stats = PyDict::new(py);
         stats.set_item("proc_key", core.proc_key())?;
         stats.set_item("pending", core.pending_count())?;

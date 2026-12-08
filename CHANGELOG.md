@@ -72,6 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   misses the next message: the idle sweep dropped its queue.
 - The client ignores DELIVERs for specific channels it never named, and keeps at most
   `capacity` messages put back per normal channel.
+- A forked child never drops or closes its parent's client, which could hang or crash
+  it. Without `pthread_atfork`, forks are detected by process id.
+- A tokio runtime that fails to start raises `RuntimeError` instead of panicking.
 
 ## [0.1.0-rc.2] - 2026-12-08
 
