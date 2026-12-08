@@ -264,7 +264,9 @@ pub fn encode(frame: &Frame) -> Bytes {
             message,
         } => {
             let mut w = fields(3);
-            w.uint((*req_id).into()).uint(*code as u64).str(message);
+            w.uint((*req_id).into())
+                .uint(u8::from(*code).into())
+                .str(message);
             w
         }
         Frame::Deliver { local_ids, payload } => return encode_deliver(local_ids, payload),
@@ -471,8 +473,8 @@ pub fn decode(body: &Bytes) -> Result<Frame, DecodeError> {
         op::ERR => {
             expect(3)?;
             let req_id = r.int()?;
-            let code =
-                ErrorCode::from_u8(r.int()?).ok_or(DecodeError::Malformed("unknown error code"))?;
+            let code = ErrorCode::try_from(r.int::<u8>()?)
+                .map_err(|_| DecodeError::Malformed("unknown error code"))?;
             Frame::Err {
                 req_id,
                 code,
@@ -615,7 +617,7 @@ mod tests {
         proptest::collection::vec(any::<u8>(), 0..256).prop_map(Bytes::from)
     }
     fn code() -> impl Strategy<Value = ErrorCode> {
-        (1u8..=8).prop_map(|c| ErrorCode::from_u8(c).expect("1..=8 are valid"))
+        (1u8..=8).prop_map(|c| ErrorCode::try_from(c).expect("1..=8 are valid"))
     }
 
     fn frame() -> impl Strategy<Value = Frame> {

@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Python 3.11 or newer is required. Python 3.10 is end of life.
+- `tutti-broker`: ERR messages for limit errors are the code's spec name (`channel_full`,
+  `limit_exceeded`, ...) instead of the Rust variant name.
+- `tutti-protocol`: `ErrorCode` has `as_str`, `Display`, `TryFrom<u8>` and `From<ErrorCode>
+  for u8`; `ErrorCode::from_u8` is removed.
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 

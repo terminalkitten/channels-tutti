@@ -401,11 +401,7 @@ fn err(req_id: u32, code: ErrorCode, message: &str) -> Frame {
 fn ok_or_err(req_id: u32, result: Result<(), ErrorCode>) -> Frame {
     match result {
         Ok(()) => Frame::Ok { req_id },
-        Err(code) => Frame::Err {
-            req_id,
-            code,
-            message: format!("{code:?}"),
-        },
+        Err(code) => err(req_id, code, code.as_str()),
     }
 }
 

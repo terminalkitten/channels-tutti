@@ -22,7 +22,7 @@ mod tests {
 }
 
 pub use codec::{codec, is_too_large};
-pub use error::{DecodeError, ErrorCode};
+pub use error::{DecodeError, ErrorCode, UnknownErrorCode};
 pub use frame::{decode, deliver_len, encode, encode_deliver, op, peek_opcode, Frame};
 
 pub const PROTOCOL_VERSION: u16 = 1;

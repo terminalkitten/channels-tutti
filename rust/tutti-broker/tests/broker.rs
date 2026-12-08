@@ -353,6 +353,18 @@ async fn send_to_normal_channel_queues_until_capacity() {
 }
 
 #[tokio::test]
+async fn err_message_is_the_code_name() {
+    let b = broker(&["--default-capacity", "1"]).await;
+    let mut c = b.client("a!").await;
+    c.ok(send(1, "worker", b"1")).await;
+    let Frame::Err { message, .. } = c.call(send(2, "worker", b"2")).await else {
+        panic!("expected ERR");
+    };
+    assert_eq!(message, "channel_full");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn capacity_globs_override_the_default() {
     let b = broker(&["--default-capacity", "1", "--capacity", "big.*=3"]).await;
     let mut c = b.client("a!").await;

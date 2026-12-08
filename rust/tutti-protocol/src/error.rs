@@ -15,8 +15,50 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub fn from_u8(code: u8) -> Option<Self> {
-        Some(match code {
+    /// The code's name in the spec, e.g. `channel_full`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChannelFull => "channel_full",
+            Self::InvalidName => "invalid_name",
+            Self::TooLarge => "too_large",
+            Self::Unauthorized => "unauthorized",
+            Self::BadFrame => "bad_frame",
+            Self::NotSupported => "not_supported",
+            Self::Internal => "internal",
+            Self::LimitExceeded => "limit_exceeded",
+        }
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<ErrorCode> for u8 {
+    fn from(code: ErrorCode) -> Self {
+        code as u8
+    }
+}
+
+/// The unknown code, when a byte isn't an [`ErrorCode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownErrorCode(pub u8);
+
+impl fmt::Display for UnknownErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown error code {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownErrorCode {}
+
+impl TryFrom<u8> for ErrorCode {
+    type Error = UnknownErrorCode;
+
+    fn try_from(code: u8) -> Result<Self, Self::Error> {
+        Ok(match code {
             1 => Self::ChannelFull,
             2 => Self::InvalidName,
             3 => Self::TooLarge,
@@ -25,7 +67,7 @@ impl ErrorCode {
             6 => Self::NotSupported,
             7 => Self::Internal,
             8 => Self::LimitExceeded,
-            _ => return None,
+            _ => return Err(UnknownErrorCode(code)),
         })
     }
 }
@@ -49,3 +91,29 @@ impl fmt::Display for DecodeError {
 }
 
 impl std::error::Error for DecodeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_code_round_trips_through_u8() {
+        for byte in 0..=u8::MAX {
+            if let Ok(code) = ErrorCode::try_from(byte) {
+                assert_eq!(u8::from(code), byte);
+            }
+        }
+    }
+
+    #[test]
+    fn codes_outside_one_to_eight_are_unknown() {
+        assert_eq!(ErrorCode::try_from(0), Err(UnknownErrorCode(0)));
+        assert_eq!(ErrorCode::try_from(9), Err(UnknownErrorCode(9)));
+    }
+
+    #[test]
+    fn display_is_the_spec_name() {
+        assert_eq!(ErrorCode::ChannelFull.to_string(), "channel_full");
+        assert_eq!(ErrorCode::LimitExceeded.to_string(), "limit_exceeded");
+    }
+}
