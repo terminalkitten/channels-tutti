@@ -121,7 +121,11 @@ class TuttiLayer(BaseChannelLayer):
         await self._client.flush()
 
     async def close(self) -> None:
-        """Closes this process's broker connection. The next call reconnects."""
+        """Closes this process's broker connection. The next call reconnects.
+
+        The new connection has a new process key: specific channels named before
+        ``close()`` no longer route here.
+        """
         await self._client.close()
 
     async def close_pools(self) -> None:
