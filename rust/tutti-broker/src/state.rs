@@ -254,6 +254,7 @@ impl State {
             .procs
             .remove_if(&conn.proc_key, |_, c| c.id == conn.id)
             .is_some();
+        tracing::debug!(proc_key = conn.proc_key, removed, "on_disconnect");
         if removed && !self.limits.grace.is_zero() {
             grace.or_insert(Grace {
                 until: Instant::now() + self.limits.grace,
@@ -429,12 +430,15 @@ impl State {
         let Some(mut grace) = self.grace.get_mut(proc_key) else {
             if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
                 self.push_deliver(&conn, local_ids, payload);
+            } else {
+                tracing::debug!(proc_key, "dropped DELIVER: process away, no grace buffer");
             }
             return;
         };
         let now = Instant::now();
         let max = self.limits.grace_max_bytes;
         if grace.until <= now || payload.len() > max {
+            tracing::debug!(proc_key, "dropped DELIVER: grace over or payload too big");
             return;
         }
         while grace.bytes + payload.len() > max {
@@ -464,6 +468,12 @@ impl State {
                 _ => None,
             })
             .collect();
+        tracing::debug!(
+            proc_key,
+            frames = frames.len(),
+            delivers = delivers.len(),
+            "unsent"
+        );
         if delivers.is_empty() {
             return;
         }
