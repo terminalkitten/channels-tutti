@@ -106,7 +106,8 @@ pub struct Stats {
 
 pub struct Client {
     cfg: Config,
-    token: String,
+    /// `token!`: specific channels named `[prefix.]token!local_id` are ours.
+    proc_key: String,
     out: mpsc::Sender<(u64, Bytes)>,
     state: watch::Receiver<State>,
     generation: AtomicU64,
@@ -154,7 +155,7 @@ impl Client {
         let client = Arc::new(Self {
             cfg,
             // Same shape as channels_redis' client_prefix: uuid4().hex.
-            token: random_hex(16),
+            proc_key: random_hex(16) + "!",
             out,
             state,
             generation: AtomicU64::new(0),
@@ -182,8 +183,8 @@ impl Client {
         getrandom::fill(&mut r).expect("system randomness unavailable");
         let r = u64::from_le_bytes(r);
         format!(
-            "{prefix}.{}!{r:016x}{:016x}",
-            self.token,
+            "{prefix}.{}{r:016x}{:016x}",
+            self.proc_key,
             self.id_key.hash_one(r)
         )
     }
@@ -208,8 +209,8 @@ impl Client {
         Ok(self.channel_name(prefix))
     }
 
-    pub fn proc_key(&self) -> String {
-        format!("{}!", self.token)
+    pub fn proc_key(&self) -> &str {
+        &self.proc_key
     }
 
     pub fn owns(&self, channel: &str) -> bool {
@@ -218,7 +219,7 @@ impl Client {
 
     fn local_id<'a>(&self, channel: &'a str) -> Option<&'a str> {
         split_specific(channel)
-            .filter(|(key, _)| key.strip_suffix('!') == Some(self.token.as_str()))
+            .filter(|(key, _)| *key == self.proc_key)
             .map(|(_, local)| local)
     }
 
@@ -698,10 +699,10 @@ async fn connection(
     mut out_rx: mpsc::Receiver<(u64, Bytes)>,
     state: watch::Sender<State>,
 ) {
-    let Some((cfg, token, shutdown, bounce)) = client.upgrade().map(|c| {
+    let Some((cfg, proc_key, shutdown, bounce)) = client.upgrade().map(|c| {
         (
             c.cfg.clone(),
-            c.token.clone(),
+            c.proc_key.clone(),
             c.shutdown.clone(),
             c.bounce.clone(),
         )
@@ -714,7 +715,7 @@ async fn connection(
         let mut link = Link {
             cfg: &cfg,
             dial: &dial,
-            token: &token,
+            proc_key: &proc_key,
             client: &client,
             out_rx: &mut out_rx,
             state: &state,
@@ -791,7 +792,7 @@ async fn connect(host: &str, tls: Option<&crate::tls::Tls>) -> std::io::Result<S
 struct Link<'a> {
     cfg: &'a Config,
     dial: &'a Dial,
-    token: &'a str,
+    proc_key: &'a str,
     client: &'a Weak<Client>,
     out_rx: &'a mut mpsc::Receiver<(u64, Bytes)>,
     state: &'a watch::Sender<State>,
@@ -818,7 +819,7 @@ async fn next_frame(framed: &mut Conn) -> std::result::Result<Frame, String> {
 }
 
 /// CHALLENGE, HELLO, WELCOME.
-async fn handshake(stream: Stream, token: &str) -> std::result::Result<Welcome, String> {
+async fn handshake(stream: Stream, proc_key: &str) -> std::result::Result<Welcome, String> {
     let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
     match next_frame(&mut framed).await? {
         Frame::Challenge {
@@ -829,7 +830,7 @@ async fn handshake(stream: Stream, token: &str) -> std::result::Result<Welcome, 
     }
     let hello = Frame::Hello {
         version: PROTOCOL_VERSION,
-        proc_key: format!("{token}!"),
+        proc_key: proc_key.to_owned(),
         auth: Bytes::new(),
     };
     if let Err(e) = framed.send(encode(&hello)).await {
@@ -861,7 +862,7 @@ impl Link<'_> {
             let stream = (self.dial)()
                 .await
                 .map_err(|e| format!("can't connect to {host}: {e}"))?;
-            handshake(stream, self.token).await
+            handshake(stream, self.proc_key).await
         };
         match timeout(self.cfg.connect_timeout, connect).await {
             Err(_) => format!("timed out connecting to {host}"),

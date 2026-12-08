@@ -559,7 +559,7 @@ impl Client {
     /// This process's key (`token!`): specific channels whose token matches are ours.
     #[getter]
     fn proc_key(&self) -> PyResult<String> {
-        Ok(self.core()?.proc_key())
+        Ok(self.core()?.proc_key().to_owned())
     }
 
     /// True if `channel` is a specific channel of this process. Raises Channels'
