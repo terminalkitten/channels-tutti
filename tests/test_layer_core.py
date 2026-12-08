@@ -83,6 +83,11 @@ async def test_non_dict_messages_are_refused(tutti_layer):
         await tutti_layer.send("worker", ["not", "a", "dict"])
 
 
+async def test_reserved_message_key_is_refused(tutti_layer):
+    with pytest.raises(AssertionError):
+        await tutti_layer.send("worker", {"type": "x", "__asgi_channel__": "worker"})
+
+
 async def test_invalid_names_raise_type_error(tutti_layer):
     with pytest.raises(TypeError):
         await tutti_layer.send("bad name", {"type": "x"})

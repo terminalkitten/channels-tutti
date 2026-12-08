@@ -70,6 +70,7 @@ class TuttiLayer(BaseChannelLayer):
     async def send(self, channel: str, message: dict[str, Any]) -> None:
         assert isinstance(message, dict), "message is not a dict"  # noqa: S101 (as channels_redis)
         self.require_valid_channel_name(channel)
+        assert "__asgi_channel__" not in message  # noqa: S101
         await self._client.send(self._wire(channel), message, self._ttl_ms)
 
     async def receive(self, channel: str) -> dict[str, Any]:
