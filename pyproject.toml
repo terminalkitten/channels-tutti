@@ -16,6 +16,10 @@ classifiers = [
   "Programming Language :: Rust",
 ]
 
+[project.optional-dependencies]
+# `just release-prep` pins this to the same version.
+broker = ["channels-tutti-broker"]
+
 [project.urls]
 Repository = "https://github.com/terminalkitten/channels-tutti"
 
@@ -38,6 +42,9 @@ dev = [
   "coverage[toml]",
 ]
 
+[tool.uv.sources]
+channels-tutti-broker = { path = "rust/tutti-broker" }
+
 [tool.uv]
 # Keep the editable install in step with the Rust sources.
 cache-keys = [
@@ -58,6 +65,7 @@ ignore = []
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+"bench/**" = ["S101", "S603", "S607"]
 
 [tool.ruff.format]
 docstring-code-format = true

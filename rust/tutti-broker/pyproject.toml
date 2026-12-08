@@ -1,0 +1,23 @@
+# The broker binary as a Python wheel: `pip install channels-tutti-broker` puts
+# `tutti-broker` on PATH. Built with maturin's `bin` bindings; nothing Python inside.
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "channels-tutti-broker"
+description = "The Tutti broker binary, for the channels-tutti channel layer"
+readme = "README.md"
+license = "BSD-3-Clause"
+dynamic = ["version"]
+requires-python = ">=3.10"
+classifiers = [
+  "Framework :: Django",
+  "Programming Language :: Rust",
+]
+
+[project.urls]
+Repository = "https://github.com/terminalkitten/channels-tutti"
+
+[tool.maturin]
+bindings = "bin"

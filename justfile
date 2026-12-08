@@ -67,9 +67,11 @@ smoke:
     cd tests/testproject
     TUTTI_TEST_LAYER=tutti TUTTI_TEST_SOCKET={{ socket }} uv run python manage.py tutti_smoke
 
-# Benchmarks (layer scenarios arrive in Phase 6)
-bench:
-    cargo bench --workspace
+# Criterion micro-benchmarks, then the layer scenarios against channels_redis (needs `just redis`).
+bench *args:
+    cargo build --release -p tutti-broker
+    cargo bench -p tutti-protocol -p tutti-broker
+    uv run python bench/bench_layer.py --broker target/release/tutti-broker {{ args }}
 
 # Start Redis for the reference tests
 redis:
@@ -127,3 +129,24 @@ soak minutes="10" clients="50":
     end=$(ps -o rss= -p $broker)
     echo "broker RSS: ${warm} KiB after 1 min, ${end} KiB at the end"
     [ "$end" -le $(( warm * 125 / 100 )) ] || { echo "RSS grew more than 25%" >&2; exit 1; }
+
+# Bump the version everywhere and date the changelog; prints the tag command, never tags or pushes
+release-prep version:
+    #!/usr/bin/env python3
+    import datetime, re, pathlib
+    v = "{{ version }}"
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", v), f"bad version {v}"
+    def sub(path, pattern, repl):
+        p = pathlib.Path(path)
+        s, n = re.subn(pattern, repl, p.read_text(), count=1, flags=re.M)
+        assert n == 1, f"{path}: no match for {pattern}"
+        p.write_text(s)
+    sub("Cargo.toml", r'(\[workspace\.package\]\nversion = )"[^"]*"', rf'\1"{v}"')
+    sub("Cargo.toml", r'^(tutti-protocol = \{.*version = )"[^"]*"', rf'\1"={v}"')
+    # PEP 440 spelling for the Python pin: 0.1.0-rc.1 is 0.1.0rc1.
+    py = re.sub(r"-rc\.(\d+)$", r"rc\1", v)
+    sub("pyproject.toml", r'^broker = \["channels-tutti-broker[^"]*"\]', f'broker = ["channels-tutti-broker=={py}"]')
+    today = datetime.date.today().isoformat()
+    sub("CHANGELOG.md", r"^## \[Unreleased\]$", f"## [Unreleased]\n\n## [{v}] - {today}")
+    print(f"Prepared {v}. Next: cargo update -w && uv lock, review, commit, then:")
+    print(f"  git tag -s v{v} -m v{v} && git push origin v{v}")

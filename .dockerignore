@@ -1,0 +1,7 @@
+target
+fuzz/target
+.venv
+tmp
+.git
+.claude
+**/__pycache__

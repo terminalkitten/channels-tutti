@@ -66,3 +66,22 @@ jobs:
             coverage.xml
             htmlcov/
             lcov.info
+
+  # Catches packaging breakage before a release tag does.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          manylinux: auto
+          args: --release --out dist
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          manylinux: auto
+          working-directory: rust/tutti-broker
+          args: --release --out ${{ github.workspace }}/dist
+      # Packaged together, tutti-broker builds against the packaged tutti-protocol.
+      - run: cargo publish --dry-run --locked -p tutti-protocol -p tutti-broker
+      - run: docker build -f rust/tutti-broker/Dockerfile -t tutti-broker:ci . && docker run --rm tutti-broker:ci --help

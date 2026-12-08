@@ -1,6 +1,9 @@
 [package]
 name = "tutti-broker"
 description = "Broker for Tutti, a fast Django Channels channel layer"
+readme = "README.md"
+keywords = ["django", "channels", "websocket", "broker"]
+categories = ["network-programming"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +20,7 @@ clap.workspace = true
 dashmap.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros", "io-util"] }
 tokio-util.workspace = true
 tokio-rustls.workspace = true
 rustls-pki-types.workspace = true
@@ -26,7 +29,12 @@ tracing-subscriber.workspace = true
 tutti-protocol.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "fan_out"
+harness = false
 
 [lints]
 workspace = true

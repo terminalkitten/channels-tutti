@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: `--outbound-capacity`, `--max-members-per-group`,
   `--max-groups-per-conn` and `--max-queued-bytes`.
 - `docs/SECURITY.md`, a decoder fuzz target, and `cargo deny` / `cargo audit` in CI.
+- `tutti-broker`: Prometheus metrics on `--metrics-listen` (`tutti_` prefix), a
+  tracing span per connection, and `--log-format json`.
+- `just bench`: criterion benches and the layer scenarios against channels_redis.
+- Packaging: the `channels-tutti-broker` wheel and the `broker` extra, a distroless
+  Docker image, the release workflow, `just release-prep` and `docs/RELEASING.md`.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 
