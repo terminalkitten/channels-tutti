@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 
+### Fixed
+
+- `tutti-broker`: refuses to start on a Unix socket a running broker answers on, creates the
+  socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
+
 ## [0.1.0-rc.2] - 2026-12-08
 
 ### Changed

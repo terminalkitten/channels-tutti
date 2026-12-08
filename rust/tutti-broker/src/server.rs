@@ -24,7 +24,21 @@ const SWEEP_EVERY: Duration = Duration::from_secs(1);
 enum Listener {
     Tcp(TcpListener, Option<TlsAcceptor>),
     #[cfg(unix)]
-    Unix(UnixListener, PathBuf),
+    Unix(UnixListener, SocketFile),
+}
+
+/// A Unix socket file we bound, by path and `(dev, ino)`.
+#[cfg(unix)]
+struct SocketFile {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+#[cfg(unix)]
+fn file_id(path: &std::path::Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 pub struct Server {
@@ -238,8 +252,11 @@ impl Server {
             tracing::warn!("connections still open after {SHUTDOWN_GRACE:?}, exiting anyway");
         }
         #[cfg(unix)]
-        for path in socket_paths {
-            let _ = std::fs::remove_file(path);
+        for file in socket_paths {
+            // Another broker may have taken the path over since.
+            if file_id(&file.path).ok() == Some(file.id) {
+                let _ = std::fs::remove_file(&file.path);
+            }
         }
     }
 }
@@ -302,10 +319,18 @@ async fn bind_one(url: &str, #[allow(unused)] unix_mode: u32) -> io::Result<List
 
 #[cfg(unix)]
 fn bind_unix(path: PathBuf, mode: u32) -> io::Result<Listener> {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 
     match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(&path)?,
+        Ok(meta) if meta.file_type().is_socket() => {
+            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("{} is in use by a running broker", path.display()),
+                ));
+            }
+            std::fs::remove_file(&path)?;
+        }
         Ok(_) => {
             return Err(invalid(format!(
                 "{} exists and isn't a socket",
@@ -315,12 +340,29 @@ fn bind_unix(path: PathBuf, mode: u32) -> io::Result<Listener> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let listener = UnixListener::bind(&path)?;
-    // The socket exists with umask permissions until this chmod; bind inside a
-    // private directory if that window matters (Phase 5).
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+    // Binds in a private directory and moves the socket into place, so it's never
+    // reachable with umask permissions.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let private = parent.join(format!(".tutti-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&private);
+    std::fs::DirBuilder::new().mode(0o700).create(&private)?;
+    let bound = (|| -> io::Result<UnixListener> {
+        let tmp = private.join("s");
+        let listener = UnixListener::bind(&tmp)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(listener)
+    })();
+    let _ = std::fs::remove_dir_all(&private);
+    let listener = bound?;
+    let id = file_id(&path)?;
     tracing::info!(path = %path.display(), mode = format!("{mode:o}"), "listening (unix)");
-    Ok(Listener::Unix(listener, path))
+    Ok(Listener::Unix(listener, SocketFile { path, id }))
 }
 
 #[cfg(test)]

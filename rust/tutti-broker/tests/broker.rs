@@ -810,6 +810,28 @@ async fn unix_socket_mode_stale_socket_and_cleanup() {
     assert!(dir.path().join("file").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_socket_of_a_live_broker_is_left_alone() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock");
+    let url = format!("unix://{}", path.display());
+    let config = Config::try_parse_from(["tutti-broker", "--listen", &url]).unwrap();
+    let live = UnixListener::bind(&path).unwrap();
+    assert!(Server::bind(&config).await.is_err());
+    UnixStream::connect(&path).expect("still reachable");
+    drop(live);
+
+    // Replaced while running: shutdown leaves the newcomer's socket.
+    let server = Server::bind(&config).await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let _newcomer = UnixListener::bind(&path).unwrap();
+    server.run(async {}).await;
+    UnixStream::connect(&path).expect("newcomer's socket kept");
+}
+
 #[tokio::test]
 async fn shutdown_says_goodbye() {
     let b = broker(&[]).await;
