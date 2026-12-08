@@ -78,7 +78,11 @@ pub fn render(state: &State) -> String {
             })
             .collect()
     };
-    let (channels, groups, queued_bytes) = state.sizes_for_metrics();
+    let crate::state::Sizes {
+        channels,
+        groups,
+        queued_bytes,
+    } = state.sizes();
     let connections = u64::try_from(m.connections.load(Ordering::Relaxed)).unwrap_or(0);
     metric(
         "connections",

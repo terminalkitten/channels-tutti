@@ -89,7 +89,7 @@ impl Server {
         };
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(io::Error::other)?;
-        let server_id = id.iter().map(|b| format!("{b:02x}")).collect();
+        let server_id = format!("{:016x}", u64::from_be_bytes(id));
         Ok(Self {
             state: Arc::new(State::new(Limits {
                 default_capacity: config.default_capacity,

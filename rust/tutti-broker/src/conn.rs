@@ -11,10 +11,7 @@ use tokio::time::{timeout, Instant};
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
-use tutti_protocol::names::{
-    is_valid_proc_key, is_valid_wire_channel as is_valid_channel,
-    is_valid_wire_group as is_valid_group,
-};
+use tutti_protocol::names::{is_valid_proc_key, is_valid_wire_channel, is_valid_wire_group};
 use tutti_protocol::{
     decode, encode, goodbye, peek_opcode, CodecError, DecodeError, ErrorCode, Frame, FrameCodec,
     LENGTH_PREFIX, MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
@@ -390,21 +387,21 @@ async fn write_batch<W: AsyncWrite + Unpin>(
 /// sent again (at most once).
 fn first_unwritten<W>(sink: &FramedWrite<W, FrameCodec>, batch: &[Out], fed: usize) -> usize {
     let mut left = sink.write_buffer().len();
-    let mut unwritten = fed;
-    while let Some(out) = unwritten.checked_sub(1).map(|i| &batch[i]) {
+    let mut first = fed;
+    while let Some(out) = first.checked_sub(1).map(|i| &batch[i]) {
         let len = LENGTH_PREFIX + out.frame.len();
         if left < len {
             break;
         }
         left -= len;
-        unwritten -= 1;
+        first -= 1;
     }
     tracing::debug!(
-        attempted = unwritten,
-        unwritten = batch.len() - unwritten,
+        attempted = first,
+        unwritten = batch.len() - first,
         "write failed"
     );
-    unwritten
+    first
 }
 
 async fn read_loop<R: AsyncRead + Unpin>(
@@ -443,7 +440,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 metrics::inc(&state.metrics.frames_in[usize::from(frame.opcode())]);
                 match dispatch(frame, state, conn) {
                     Ok(reply) => reply,
-                    Err(()) => return Some(goodbye::BAD_FRAME),
+                    Err(reason) => return Some(reason),
                 }
             }
             Err(DecodeError::UnknownOpcode {
@@ -502,7 +499,8 @@ fn ttl(ms: u32) -> Duration {
     Duration::from_millis(ms.into())
 }
 
-fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Frame>, ()> {
+/// The reply to a frame, if any, or the GOODBYE reason for a frame a client never sends.
+fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Frame>, &'static str> {
     const BAD_CHANNEL: &str = "invalid channel name";
     const BAD_GROUP: &str = "invalid group name";
     Ok(Some(match frame {
@@ -512,14 +510,14 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             ttl_ms,
             payload,
         } => {
-            if !is_valid_channel(&channel) {
+            if !is_valid_wire_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
                 ok_or_err(req_id, state.send(channel, ttl(ttl_ms), &payload))
             }
         }
         Frame::Recv { req_id, channel } => {
-            if !is_valid_channel(&channel) || channel.contains('!') {
+            if !is_valid_wire_channel(&channel) || channel.contains('!') {
                 err(
                     req_id,
                     ErrorCode::InvalidName,
@@ -545,9 +543,9 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             group,
             channel,
         } => {
-            if !is_valid_group(&group) {
+            if !is_valid_wire_group(&group) {
                 err(req_id, ErrorCode::InvalidName, BAD_GROUP)
-            } else if !is_valid_channel(&channel) {
+            } else if !is_valid_wire_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
                 ok_or_err(req_id, state.group_add(conn, &group, &channel))
@@ -558,9 +556,9 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             group,
             channel,
         } => {
-            if !is_valid_group(&group) {
+            if !is_valid_wire_group(&group) {
                 err(req_id, ErrorCode::InvalidName, BAD_GROUP)
-            } else if !is_valid_channel(&channel) {
+            } else if !is_valid_wire_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
                 state.group_discard(conn, &group, &channel);
@@ -573,7 +571,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             ttl_ms,
             payload,
         } => {
-            if !is_valid_group(&group) {
+            if !is_valid_wire_group(&group) {
                 err(req_id, ErrorCode::InvalidName, BAD_GROUP)
             } else {
                 state.group_send(&group, ttl(ttl_ms), &payload);
@@ -582,7 +580,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
         }
         Frame::Flush { req_id } => ok_or_err(req_id, state.flush()),
         Frame::Ping { nonce } => Frame::Pong { nonce },
-        _ => return Err(()),
+        _ => return Err(goodbye::BAD_FRAME),
     }))
 }
 
@@ -754,7 +752,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let (_conn, kept) = state.register("p!".into(), None, tx).unwrap();
         assert!(kept.len() > 90, "{}", kept.len());
-        assert_eq!(kept.last().unwrap().2, "99");
+        assert_eq!(kept.last().unwrap().payload, "99");
     }
 
     fn frames(n: usize) -> Vec<Out> {

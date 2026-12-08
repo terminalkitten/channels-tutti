@@ -415,18 +415,32 @@ mod procs {
     }
 }
 
-/// DELIVERs kept for a process, oldest first: `(expires, local_ids, payload)`.
-pub type Kept = Vec<(Instant, Vec<String>, Bytes)>;
+/// A DELIVER kept for a process while it's away.
+pub struct KeptDeliver {
+    pub expires: Instant,
+    pub local_ids: Vec<String>,
+    pub payload: Bytes,
+}
+
+/// DELIVERs kept for a process, oldest first.
+pub type Kept = Vec<KeptDeliver>;
 
 struct Grace {
     until: Instant,
     /// Who held the key: only they may take the buffer back.
     peer: Option<PeerId>,
-    items: VecDeque<(Instant, Vec<String>, Bytes)>,
+    items: VecDeque<KeptDeliver>,
     /// Payload bytes, for `grace_max_bytes`.
     bytes: usize,
     /// What the items count against `max_queued_bytes`.
     charged: usize,
+}
+
+/// Gauges for the metrics endpoint.
+pub struct Sizes {
+    pub channels: usize,
+    pub groups: usize,
+    pub queued_bytes: usize,
 }
 
 pub struct State {
@@ -488,12 +502,7 @@ impl State {
             let grace = grace.remove();
             self.release(grace.charged);
             let total = grace.items.len();
-            kept.extend(
-                grace
-                    .items
-                    .into_iter()
-                    .filter(|(expires, _, _)| *expires > now),
-            );
+            kept.extend(grace.items.into_iter().filter(|d| d.expires > now));
             self.drop_grace(total - kept.len());
         }
         slot.insert(conn.clone());
@@ -765,11 +774,11 @@ impl State {
             return;
         }
         while grace.bytes + len > max {
-            let Some((_, old_ids, old)) = grace.items.pop_front() else {
+            let Some(old) = grace.items.pop_front() else {
                 break;
             };
-            let freed = cost(ids_len(&old_ids), old.len());
-            grace.bytes -= old.len();
+            let freed = cost(ids_len(&old.local_ids), old.payload.len());
+            grace.bytes -= old.payload.len();
             grace.charged -= freed;
             self.release(freed);
             self.drop_grace(1);
@@ -783,7 +792,11 @@ impl State {
         grace.bytes += len;
         grace.charged += charge;
         let local_ids = local_ids.iter().map(|id| id.as_ref().to_owned()).collect();
-        grace.items.push_back((expires, local_ids, payload.owned()));
+        grace.items.push_back(KeptDeliver {
+            expires,
+            local_ids,
+            payload: payload.owned(),
+        });
     }
 
     /// DELIVERs a dead connection never wrote, oldest first: back into its grace buffer,
@@ -794,9 +807,11 @@ impl State {
         let delivers: Vec<_> = frames
             .iter()
             .filter_map(|out| match decode(&out.frame) {
-                Ok(Frame::Deliver { local_ids, payload }) => {
-                    Some((out.expires.unwrap_or(now), local_ids, payload))
-                }
+                Ok(Frame::Deliver { local_ids, payload }) => Some(KeptDeliver {
+                    expires: out.expires.unwrap_or(now),
+                    local_ids,
+                    payload,
+                }),
                 _ => None,
             })
             .collect();
@@ -815,8 +830,8 @@ impl State {
             // it): hand them to the new connection, behind what it already got.
             match self.procs.get(proc_key) {
                 Some(conn) => {
-                    for (expires, local_ids, payload) in delivers {
-                        self.push_deliver(&conn, &local_ids, &payload, expires);
+                    for d in delivers {
+                        self.push_deliver(&conn, &d.local_ids, &d.payload, d.expires);
                     }
                 }
                 None => self.drop_grace(total),
@@ -826,21 +841,25 @@ impl State {
         let grace = grace.get_mut();
         let until = grace.until;
         let mut kept = 0;
-        for (expires, local_ids, payload) in delivers.into_iter().rev() {
-            let expires = expires.min(until);
+        for d in delivers.into_iter().rev() {
+            let expires = d.expires.min(until);
             if expires <= now {
                 continue;
             }
             // These are the oldest: at the byte cap, they're the ones to drop.
-            let charge = cost(ids_len(&local_ids), payload.len());
-            if grace.bytes + payload.len() > self.limits.grace_max_bytes || !self.reserve(charge) {
+            let len = d.payload.len();
+            let charge = cost(ids_len(&d.local_ids), len);
+            if grace.bytes + len > self.limits.grace_max_bytes || !self.reserve(charge) {
                 break;
             }
-            grace.bytes += payload.len();
+            grace.bytes += len;
             grace.charged += charge;
-            grace
-                .items
-                .push_front((expires, local_ids, Bytes::copy_from_slice(&payload)));
+            // A copy, so the item doesn't pin the whole frame it was decoded from.
+            grace.items.push_front(KeptDeliver {
+                expires,
+                local_ids: d.local_ids,
+                payload: Bytes::copy_from_slice(&d.payload),
+            });
             kept += 1;
         }
         self.drop_grace(total - kept);
@@ -874,14 +893,14 @@ impl State {
         });
     }
 
-    /// The DELIVERs for kept `(local_ids, payload)`, split to fit `max_frame_length`.
+    /// The DELIVERs for `kept`, split to fit `max_frame_length`.
     pub fn encode_kept(&self, kept: &Kept) -> Vec<Out> {
         let mut out = Vec::with_capacity(kept.len());
-        for (expires, local_ids, payload) in kept {
-            self.deliver_chunks(local_ids, payload.len(), |ids| {
+        for d in kept {
+            self.deliver_chunks(&d.local_ids, d.payload.len(), |ids| {
                 out.push(Out {
-                    frame: encode_deliver(ids, payload),
-                    expires: Some(*expires),
+                    frame: encode_deliver(ids, &d.payload),
+                    expires: Some(d.expires),
                 });
             });
         }
@@ -960,8 +979,8 @@ impl State {
         Ok(())
     }
 
-    /// Drops expired messages and memberships, and empty queues and groups.
-    // Walks every entry each tick; bound the work per tick if maps get huge.
+    /// Drops expired messages and memberships, and empty queues and groups. Walks every
+    /// entry, each tick.
     pub fn sweep(&self) {
         self.sweep_at(Instant::now());
     }
@@ -1002,16 +1021,16 @@ impl State {
         self.queued_bytes.fetch_sub(n, Ordering::Relaxed);
     }
 
-    pub fn sizes_for_metrics(&self) -> (usize, usize, usize) {
-        (
-            self.channels.len(),
-            self.groups.len(),
-            self.queued_bytes.load(Ordering::Relaxed),
-        )
+    pub fn sizes(&self) -> Sizes {
+        Sizes {
+            channels: self.channels.len(),
+            groups: self.groups.len(),
+            queued_bytes: self.queued_bytes.load(Ordering::Relaxed),
+        }
     }
 
     #[cfg(test)]
-    fn sizes(&self) -> (usize, usize, usize) {
+    fn counts(&self) -> (usize, usize, usize) {
         (self.procs.len(), self.channels.len(), self.groups.len())
     }
 }
@@ -1172,7 +1191,7 @@ mod tests {
         s.send("x.p!a".into(), MIN, &Bytes::from_static(b"after"))
             .unwrap();
         let want: Vec<_> = (0..1000u32).map(|i| Bytes::from(i.to_string())).collect();
-        let got: Vec<_> = kept.into_iter().map(|(_, _, p)| p).collect();
+        let got: Vec<_> = kept.into_iter().map(|d| d.payload).collect();
         assert_eq!(got, want);
         let after: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
         assert_eq!(after, ["after"]);
@@ -1252,9 +1271,9 @@ mod tests {
         let s = state(10);
         let (c, _rx) = conn(&s, "p!");
         assert!(s.recv(&c, 1, "q".into()).unwrap().is_none());
-        assert_eq!(s.sizes(), (1, 1, 0));
+        assert_eq!(s.counts(), (1, 1, 0));
         s.on_disconnect(&c);
-        assert_eq!(s.sizes(), (0, 0, 0));
+        assert_eq!(s.counts(), (0, 0, 0));
     }
 
     #[test]
@@ -1506,7 +1525,7 @@ mod tests {
         s.send("q".into(), Duration::from_secs(1 << 30), &Bytes::new())
             .unwrap();
         s.sweep_at(Instant::now() + Duration::from_secs(12));
-        assert_eq!(s.sizes(), (0, 0, 0));
+        assert_eq!(s.counts(), (0, 0, 0));
     }
 
     #[test]
@@ -1523,14 +1542,14 @@ mod tests {
         s.send("q".into(), Duration::ZERO, &Bytes::new()).unwrap();
         let (gc, _grx) = conn(&s, "gc!");
         s.group_add(&gc, "g", "q").unwrap();
-        assert_eq!(s.sizes(), (1, 1, 1));
+        assert_eq!(s.counts(), (1, 1, 1));
         s.sweep();
         assert_eq!(
-            s.sizes(),
+            s.counts(),
             (1, 1, 1),
             "TTL 0 lives until the next whole second"
         );
         s.sweep_at(Instant::now() + Duration::from_secs(2));
-        assert_eq!(s.sizes(), (1, 0, 0));
+        assert_eq!(s.counts(), (1, 0, 0));
     }
 }
