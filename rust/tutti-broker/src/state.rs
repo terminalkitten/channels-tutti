@@ -23,7 +23,7 @@ pub struct Limits {
     pub grace: Duration,
     pub grace_max_bytes: usize,
     pub max_members_per_group: usize,
-    /// Memberships one connection may have added (that still exist).
+    /// Memberships one process may have added (that still exist), across reconnects.
     pub max_groups_per_conn: usize,
     /// Bytes buffered across all queues and grace buffers, with per-message overhead.
     pub max_queued_bytes: usize,
@@ -119,7 +119,6 @@ pub struct Conn {
     pub proc_key: String,
     tx: mpsc::Sender<Bytes>,
     recv_waits: Mutex<HashMap<u32, String>>,
-    added: Mutex<HashSet<(String, String)>>,
     closed: CancellationToken,
 }
 
@@ -155,10 +154,6 @@ impl Conn {
         self.recv_waits
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn added(&self) -> MutexGuard<'_, HashSet<(String, String)>> {
-        self.added.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -279,6 +274,8 @@ pub struct State {
     channels: DashMap<String, Channel>,
     groups: DashMap<String, HashMap<String, Instant>>,
     grace: DashMap<String, Grace>,
+    /// `(group, channel)` memberships added by each process key.
+    added: DashMap<String, HashSet<(String, String)>>,
     queued_bytes: AtomicUsize,
     pub metrics: crate::metrics::Metrics,
 }
@@ -292,6 +289,7 @@ impl State {
             channels: DashMap::new(),
             groups: DashMap::new(),
             grace: DashMap::new(),
+            added: DashMap::new(),
             queued_bytes: AtomicUsize::new(0),
             metrics: crate::metrics::Metrics::default(),
         }
@@ -310,7 +308,6 @@ impl State {
             proc_key: slot.key().clone(),
             tx,
             recv_waits: Mutex::new(HashMap::new()),
-            added: Mutex::new(HashSet::new()),
             closed: CancellationToken::new(),
         });
         let mut kept = Kept::new();
@@ -474,22 +471,18 @@ impl State {
         }
     }
 
-    /// GROUP_ADD from `conn`. `LimitExceeded` if the group is full, or `conn` has added
+    /// GROUP_ADD from `conn`. `LimitExceeded` if the group is full, or its process has added
     /// `max_groups_per_conn` memberships that still exist.
     pub fn group_add(&self, conn: &Conn, group: &str, channel: &str) -> Result<(), ErrorCode> {
         let key = (group.to_owned(), channel.to_owned());
         let max = self.limits.max_groups_per_conn;
-        let at_limit = {
-            let added = conn.added();
-            !added.contains(&key) && added.len() >= max
-        };
-        if at_limit {
-            let mut added = std::mem::take(&mut *conn.added());
-            added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
-            let full = added.len() >= max;
-            conn.added().extend(added);
-            if full {
-                return Err(ErrorCode::LimitExceeded);
+        // Lock order: an `added` shard, then a `groups` shard.
+        if let Some(mut added) = self.added.get_mut(&conn.proc_key) {
+            if !added.contains(&key) && added.len() >= max {
+                added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
+                if added.len() >= max {
+                    return Err(ErrorCode::LimitExceeded);
+                }
             }
         }
         let now = Instant::now();
@@ -503,12 +496,19 @@ impl State {
         let expires = tutti_protocol::expiry_deadline(self.limits.group_expiry);
         members.insert(key.1.clone(), expires);
         drop(members);
-        conn.added().insert(key);
+        self.added
+            .entry(conn.proc_key.clone())
+            .or_default()
+            .insert(key);
         Ok(())
     }
 
     pub fn group_discard(&self, conn: &Conn, group: &str, channel: &str) {
-        conn.added().remove(&(group.to_owned(), channel.to_owned()));
+        if let Some(mut added) = self.added.get_mut(&conn.proc_key) {
+            added.remove(&(group.to_owned(), channel.to_owned()));
+        }
+        self.added
+            .remove_if(&conn.proc_key, |_, added| added.is_empty());
         if let Some(mut members) = self.groups.get_mut(group) {
             members.remove(channel);
         }
@@ -706,6 +706,7 @@ impl State {
             return Err(ErrorCode::NotSupported);
         }
         self.groups.clear();
+        self.added.clear();
         self.grace.retain(|_, g| {
             g.items.clear();
             g.bytes = 0;
@@ -748,6 +749,10 @@ impl State {
         self.groups.retain(|_, members| {
             members.retain(|_, expires| *expires > now);
             !members.is_empty()
+        });
+        self.added.retain(|_, added| {
+            added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
+            !added.is_empty()
         });
         self.grace.retain(|_, g| {
             let keep = g.until > now;
@@ -1070,6 +1075,24 @@ mod tests {
         s.group_add(&a, "h", "x").unwrap();
         assert_eq!(s.group_add(&a, "i", "x"), Err(ErrorCode::LimitExceeded));
         s.group_discard(&b, "g", "x");
+        s.group_add(&a, "i", "x").unwrap();
+    }
+
+    #[test]
+    fn group_limit_per_process_survives_a_reconnect() {
+        let s = State::new(Limits {
+            max_groups_per_conn: 2,
+            group_expiry: MIN,
+            ..Limits::default()
+        });
+        let (a, _ra) = conn(&s, "a!");
+        s.group_add(&a, "g", "x").unwrap();
+        s.group_add(&a, "h", "x").unwrap();
+        s.on_disconnect(&a);
+        let (a, _ra) = conn(&s, "a!");
+        assert_eq!(s.group_add(&a, "i", "x"), Err(ErrorCode::LimitExceeded));
+        s.sweep_at(Instant::now() + Duration::from_secs(62));
+        assert!(s.added.is_empty());
         s.group_add(&a, "i", "x").unwrap();
     }
 

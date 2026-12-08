@@ -58,7 +58,8 @@ pub struct Config {
     #[arg(long, env = "TUTTI_MAX_MEMBERS_PER_GROUP", default_value_t = 100_000)]
     pub max_members_per_group: usize,
 
-    /// Most group memberships one connection may add; beyond it, `limit_exceeded`.
+    /// Most group memberships one process may add, across reconnects; beyond it,
+    /// `limit_exceeded`.
     #[arg(long, env = "TUTTI_MAX_GROUPS_PER_CONN", default_value_t = 100_000)]
     pub max_groups_per_conn: usize,
 
