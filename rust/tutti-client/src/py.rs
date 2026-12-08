@@ -38,13 +38,15 @@ pub struct Client {
 impl Client {
     fn core(&self) -> PyResult<Arc<client::Client>> {
         self.core.get_or_try_init(|| {
-            let handle = runtime::try_handle().map_err(|e| {
-                PyRuntimeError::new_err(format!("can't start the tokio runtime: {e}"))
-            })?;
-            let _in_runtime = handle.enter();
+            let _in_runtime = runtime_handle()?.enter();
             Ok(client::Client::start(self.cfg.clone()))
         })
     }
+}
+
+fn runtime_handle() -> PyResult<tokio::runtime::Handle> {
+    runtime::try_handle()
+        .map_err(|e| PyRuntimeError::new_err(format!("can't start the tokio runtime: {e}")))
 }
 
 fn encode_message(message: &Bound<'_, PyAny>) -> PyResult<Bytes> {
@@ -335,9 +337,10 @@ fn new_lander(event_loop: &Bound<'_, PyAny>, key: usize) -> PyResult<Arc<Lander>
         event_loop: loop_ref,
         queue: Mutex::default(),
     });
-    SWEEPER.get_or_init(|| {
-        runtime::handle().spawn(sweep_landers());
-    });
+    SWEEPER.get_or_try_init(|| {
+        runtime_handle()?.spawn(sweep_landers());
+        PyResult::Ok(())
+    })?;
     #[cfg(unix)]
     {
         let (rx, tx) = UnixStream::pair()?;
@@ -437,7 +440,7 @@ where
     let future = event_loop.call_method0(intern!(py, "create_future"))?;
     let lander = lander_for(&event_loop)?;
     let weak = PyWeakrefReference::new(&future)?.unbind();
-    let task = runtime::handle().spawn(async move {
+    let task = runtime_handle()?.spawn(async move {
         let result = AssertUnwindSafe(call)
             .catch_unwind()
             .await

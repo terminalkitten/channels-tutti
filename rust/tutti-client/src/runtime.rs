@@ -133,11 +133,6 @@ pub fn try_handle() -> std::io::Result<Handle> {
     })
 }
 
-/// [`try_handle`], for callers that ran it before in this process.
-pub fn handle() -> Handle {
-    try_handle().expect("can't start the tokio runtime")
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
