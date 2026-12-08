@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tutti-broker`: a group send whose DELIVER would exceed `--max-frame-length` is split over
+  several frames instead of making the process reconnect forever; a single local id that
+  can't fit is dropped (`tutti_dropped_total{reason="too_large"}`).
+- `tutti-broker`: a client that stops reading no longer blocks its connection forever: replies
+  and writes time out after three heartbeats, shutdown is seen while waiting, unsent DELIVERs
+  go to the grace buffer with their own expiry, and GOODBYE is no longer lost on a full queue.
+- `tutti-broker`: a RECV whose result can't be queued closes the connection so the client
+  retries, instead of hanging. A RECV reusing a waiting `req_id` gets ERR `bad_frame`.
+- `tutti-broker`: `--max-groups-per-conn` counts per process key, so reconnecting doesn't reset
+  it. Grace buffer drops are counted in `tutti_dropped_total{reason="grace"}`.
+- `tutti-broker`: warns about TLS on a non-loopback address without `--tls-client-ca`.
 - `tutti-broker`: refuses to start on a Unix socket a running broker answers on, creates the
   socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
 
