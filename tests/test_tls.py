@@ -6,6 +6,12 @@ import pytest
 
 from channels_tutti import TuttiLayer
 
+# Spelled out for LibreSSL (macOS), which defaults to explicit EC params and SHA-1.
+EC = (
+    *("-newkey", "ec"),
+    *("-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve"),
+)
+
 
 def openssl(*args: str, cwd: Path) -> None:
     subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)  # noqa: S603, S607
@@ -13,8 +19,8 @@ def openssl(*args: str, cwd: Path) -> None:
 
 def make_ca(d: Path, name: str) -> None:
     openssl(
-        *("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"),
-        *("-nodes", "-keyout", f"{name}.key", "-out", f"{name}.pem", "-days", "2"),
+        *("req", "-x509", *EC, "-sha256", "-nodes"),
+        *("-keyout", f"{name}.key", "-out", f"{name}.pem", "-days", "2"),
         *("-subj", f"/CN={name}"),
         *("-addext", "basicConstraints=critical,CA:TRUE"),
         *("-addext", "keyUsage=critical,keyCertSign"),
@@ -25,13 +31,13 @@ def make_ca(d: Path, name: str) -> None:
 def make_leaf(d: Path, name: str, ca: str, ext: str) -> None:
     (d / f"{name}.ext").write_text(ext)
     openssl(
-        *("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"),
+        *("req", *EC, "-sha256", "-nodes"),
         *("-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}"),
         cwd=d,
     )
     openssl(
         *("x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.pem", "-CAkey", f"{ca}.key"),
-        *("-CAcreateserial", "-out", f"{name}.pem", "-days", "2"),
+        *("-CAcreateserial", "-sha256", "-out", f"{name}.pem", "-days", "2"),
         *("-extfile", f"{name}.ext"),
         cwd=d,
     )
