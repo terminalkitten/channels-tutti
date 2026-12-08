@@ -15,7 +15,7 @@ class SmokeError(Exception):
 async def _receive(layer: Any, channel: str, timeout: float) -> dict:
     try:
         return await asyncio.wait_for(layer.receive(channel), timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise SmokeError(f"nothing arrived on {channel!r} within {timeout}s") from None
 
 

@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-rc.2] - 2026-12-08
+### Changed
 
-## [0.1.0-rc.2] - 2026-12-08
+- Python 3.11 or newer is required. Python 3.10 is end of life.
 
 ## [0.1.0-rc.2] - 2026-12-08
 

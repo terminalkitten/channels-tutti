@@ -30,7 +30,7 @@ async def reconnected(*layers, connects=2):
 async def step(label, awaitable, timeout=4.0):
     try:
         return await asyncio.wait_for(awaitable, timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise AssertionError(f"stuck at {label}") from None
 
 
@@ -103,7 +103,7 @@ async def test_groups_are_re_added_after_a_restart(broker):
         try:
             assert await delivered() == {"type": "m"}
             break
-        except asyncio.TimeoutError:
+        except TimeoutError:
             assert time.monotonic() < deadline
     await sender.group_send("gone", {"type": "m"})
     with pytest.raises(asyncio.TimeoutError):

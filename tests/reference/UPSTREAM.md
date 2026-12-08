@@ -22,8 +22,8 @@ both tutti and channels_redis.
 - `[redis]` runs only with `TUTTI_TEST_REDIS=1` (`just test-redis`), locally, not in CI. It uses
   `REDIS_URL` (default `redis://localhost:6380`, see `just redis`). Keys under the layer prefixes
   are deleted before and after each test.
-- `@pytest.mark.asyncio` is dropped (asyncio_mode=auto). `async_timeout.timeout` is
-  `asyncio.timeout` on Python 3.11+. `ChannelFull` comes from `channels.exceptions` (the class
+- `@pytest.mark.asyncio` is dropped (asyncio_mode=auto). `async_timeout` is
+  `asyncio`, whose `timeout` replaces the async-timeout package. `ChannelFull` comes from `channels.exceptions` (the class
   channels_redis re-exports). Ruff `noqa` comments keep two upstream constructs as they are.
 - `@pytest.mark.deviation(N)` makes the `[tutti]` variant `xfail(strict=True, reason="deviation #N")`
   (PLAN.md §13).

@@ -10,7 +10,7 @@ description = "The tutti broker binary, for the channels-tutti channel layer"
 readme = "README.md"
 license = "BSD-3-Clause"
 dynamic = ["version"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
   "Framework :: Django",
   "Programming Language :: Rust",
