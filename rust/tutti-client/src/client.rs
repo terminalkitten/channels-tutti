@@ -96,6 +96,8 @@ pub struct Client {
     state: watch::Receiver<State>,
     generation: AtomicU64,
     next_req: AtomicU32,
+    /// The broker's `max_frame_length`, from its last WELCOME.
+    max_frame_length: AtomicU32,
     pending: DashMap<u32, Pending>,
     cancelled: DashMap<u32, String>,
     returned: DashMap<String, VecDeque<Bytes>>,
@@ -131,6 +133,7 @@ impl Client {
             state,
             generation: AtomicU64::new(0),
             next_req: AtomicU32::new(1),
+            max_frame_length: AtomicU32::new(DEFAULT_MAX_FRAME_LENGTH),
             pending: DashMap::new(),
             cancelled: DashMap::new(),
             returned: DashMap::new(),
@@ -234,6 +237,16 @@ impl Client {
             self.wait_up().await?;
             let generation = self.generation.load(Ordering::SeqCst);
             let req_id = self.alloc_req_id();
+            let body = encode(&frame(req_id));
+            let max = self.max_frame_length.load(Ordering::Relaxed) as usize;
+            if body.len() > max {
+                // The codec would refuse it and drop the connection, failing every
+                // other request in flight with it.
+                return Err(Error::Connection(format!(
+                    "frame of {} bytes is over the broker's max_frame_length ({max})",
+                    body.len()
+                )));
+            }
             let (tx, rx) = oneshot::channel();
             self.pending.insert(
                 req_id,
@@ -259,12 +272,7 @@ impl Client {
             {
                 continue;
             }
-            if self
-                .out
-                .send((generation, encode(&frame(req_id))))
-                .await
-                .is_err()
-            {
+            if self.out.send((generation, body)).await.is_err() {
                 return Err(Error::Connection("client closed".into()));
             }
             let reply = match guard.rx.as_mut() {
@@ -767,6 +775,9 @@ impl Link<'_> {
         let Some(client) = self.client.upgrade() else {
             return "client dropped".into();
         };
+        client
+            .max_frame_length
+            .store(max_frame_length, Ordering::Relaxed);
         let generation = client.generation.load(Ordering::SeqCst);
         let restarted = self
             .server_id

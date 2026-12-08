@@ -108,3 +108,12 @@ async def test_groups_are_re_added_after_a_restart(broker):
     await sender.group_send("gone", {"type": "m"})
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(member.receive(channel), 0.3)
+
+
+async def test_message_over_max_frame_length_fails_alone(tutti_layer):
+    channel = await tutti_layer.new_channel()
+    with pytest.raises(ConnectionError, match="max_frame_length"):
+        await tutti_layer.send(channel, {"type": "big", "data": b"x" * (2 << 20)})
+    await tutti_layer.send(channel, {"type": "small"})
+    assert await tutti_layer.receive(channel) == {"type": "small"}
+    assert tutti_layer.stats()["connects"] == 1, "the connection stayed up"
