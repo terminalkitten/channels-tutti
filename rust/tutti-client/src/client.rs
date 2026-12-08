@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{timeout, MissedTickBehavior};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tutti_protocol::names::split_specific;
+use tutti_protocol::names::{is_valid_wire_group, split_specific, MAX_WIRE_NAME_LENGTH};
 use tutti_protocol::{
     codec, decode, encode, ErrorCode, Frame, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION,
 };
@@ -36,6 +36,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const BACKOFF_BASE: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
+/// Hex digits in a specific channel's local id: a random half, then its keyed hash.
+const LOCAL_ID_LEN: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -189,13 +191,19 @@ impl Client {
         )
     }
 
+    /// True if `channel_name(prefix)` makes a valid channel name.
+    pub fn is_valid_prefix(&self, prefix: &str) -> bool {
+        let len = prefix.len() + 1 + self.proc_key.len() + LOCAL_ID_LEN;
+        len <= MAX_WIRE_NAME_LENGTH && (prefix.is_empty() || is_valid_wire_group(prefix))
+    }
+
     /// True for a local id that `channel_name` made: random half, then its keyed hash.
     fn handed_out(&self, local: &str) -> bool {
         let lower_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if local.len() != 32 || !lower_hex(local) {
+        if local.len() != LOCAL_ID_LEN || !lower_hex(local) {
             return false;
         }
-        let (r, mac) = local.split_at(16);
+        let (r, mac) = local.split_at(LOCAL_ID_LEN / 2);
         matches!(
             (u64::from_str_radix(r, 16), u64::from_str_radix(mac, 16)),
             (Ok(r), Ok(mac)) if self.id_key.hash_one(r) == mac

@@ -471,12 +471,16 @@ fn check_channel(name: &str) -> PyResult<()> {
     if is_valid_channel(name) {
         Ok(())
     } else {
-        // Channels' TypeError and message, as `require_valid_channel_name` raises it.
-        Err(PyTypeError::new_err(
-            "Channel name must be a valid unicode string with length < 100 containing only \
-             ASCII alphanumerics, hyphens, underscores, or periods.",
-        ))
+        Err(invalid_channel())
     }
+}
+
+/// Channels' TypeError and message, as `require_valid_channel_name` raises it.
+fn invalid_channel() -> PyErr {
+    PyTypeError::new_err(
+        "Channel name must be a valid unicode string with length < 100 containing only \
+         ASCII alphanumerics, hyphens, underscores, or periods.",
+    )
 }
 
 fn check_group(name: &str) -> PyResult<()> {
@@ -572,7 +576,9 @@ impl Client {
     #[pyo3(signature = (prefix = "specific"))]
     fn new_channel<'py>(&self, py: Python<'py>, prefix: &str) -> PyResult<Bound<'py, PyAny>> {
         let core = self.core()?;
-        check_channel(&core.channel_name(prefix))?;
+        if !core.is_valid_prefix(prefix) {
+            return Err(invalid_channel());
+        }
         let prefix = prefix.to_owned();
         spawn_call(py, async move {
             core.new_channel(&prefix)

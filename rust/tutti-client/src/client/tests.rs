@@ -352,3 +352,26 @@ async fn silent_broker_times_out() {
         .expect("a silent broker must time out")
         .unwrap();
 }
+
+#[tokio::test]
+async fn valid_prefix_means_a_valid_channel_name() {
+    let (client, _conns) = start(config(), 1024);
+    let long = "p".repeat(255);
+    for len in [0, 1, 188, 189, 190, 255] {
+        let prefix = &long[..len];
+        let name = client.channel_name(prefix);
+        assert_eq!(
+            client.is_valid_prefix(prefix),
+            tutti_protocol::names::is_valid_wire_channel(&name),
+            "{len}"
+        );
+    }
+    for prefix in ["a.b", "a-b_c", "a!b", "a b", "é", "."] {
+        let name = client.channel_name(prefix);
+        assert_eq!(
+            client.is_valid_prefix(prefix),
+            tutti_protocol::names::is_valid_wire_channel(&name),
+            "{prefix}"
+        );
+    }
+}
