@@ -64,9 +64,7 @@ fn to_py(err: Error) -> PyErr {
         Error::Connection(msg) => PyConnectionError::new_err(msg),
         Error::Broker(ErrorCode::ChannelFull, msg) => ChannelFull::new_err(msg),
         Error::Broker(ErrorCode::InvalidName, msg) => PyValueError::new_err(msg),
-        Error::Broker(code, msg) => {
-            PyRuntimeError::new_err(format!("broker error {code:?}: {msg}"))
-        }
+        Error::Broker(code, msg) => PyRuntimeError::new_err(format!("broker error {code}: {msg}")),
     }
 }
 

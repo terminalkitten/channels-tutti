@@ -35,12 +35,6 @@ impl FrameCodec {
     }
 }
 
-/// A [`FrameCodec`] for `max_frame_length`.
-#[doc(hidden)]
-pub fn codec(max_frame_length: u32) -> FrameCodec {
-    FrameCodec::new(max_frame_length as usize)
-}
-
 impl Decoder for FrameCodec {
     type Item = BytesMut;
     type Error = CodecError;

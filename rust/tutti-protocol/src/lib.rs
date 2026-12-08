@@ -10,7 +10,7 @@ mod error;
 mod frame;
 pub mod names;
 
-pub use codec::{codec, CodecError, FrameCodec, LENGTH_PREFIX};
+pub use codec::{CodecError, FrameCodec, LENGTH_PREFIX};
 pub use error::{DecodeError, ErrorCode, UnknownErrorCode};
 pub use frame::{decode, deliver_len, encode, encode_deliver, op, peek_opcode, Frame};
 

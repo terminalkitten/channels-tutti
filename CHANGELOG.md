@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 
+- Messages nest at most 256 deep (msgpack allows 1024); deeper raises `ValueError`.
+  1024 levels overflowed musl's 128 KiB thread stacks.
+- `send`, `group_add`, `group_discard`, `group_send` and `flush` resolve their futures
+  the way `receive` does, in batches on the event loop, without taking the GIL on the
+  client's threads: about 6x the throughput for many concurrent calls, and 1.3x for
+  calls awaited one by one. The client no longer depends on pyo3-async-runtimes.
+- Packing a `bytearray` or `memoryview` copies it once, and unpacking builds each list
+  at its final size.
+
 ### Fixed
 
 - `tutti-broker`: a group send whose DELIVER would exceed `--max-frame-length` is split over
@@ -56,17 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: warns about TLS on a non-loopback address without `--tls-client-ca`.
 - `tutti-broker`: refuses to start on a Unix socket a running broker answers on, creates the
   socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
-- Messages nest at most 256 deep (msgpack allows 1024); deeper raises `ValueError`.
-  1024 levels overflowed musl's 128 KiB thread stacks.
-- `send`, `group_add`, `group_discard`, `group_send` and `flush` resolve their futures
-  the way `receive` does, in batches on the event loop, without taking the GIL on the
-  client's threads: about 6x the throughput for many concurrent calls, and 1.3x for
-  calls awaited one by one. The client no longer depends on pyo3-async-runtimes.
-- Packing a `bytearray` or `memoryview` copies it once, and unpacking builds each list
-  at its final size.
-
-### Fixed
-
 - The client reads while it writes: a broker that stops reading can no longer stall
   deliveries, and a write blocked for 3 heartbeats drops the connection.
 - The client handshake (CHALLENGE to WELCOME) is bounded by `connect_timeout`.

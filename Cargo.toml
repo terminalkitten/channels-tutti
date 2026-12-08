@@ -22,7 +22,6 @@ getrandom = "0.4"
 libc = "0.2"
 proptest = "1.12"
 pyo3 = "0.30"
-pyo3-async-runtimes = "0.30"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rmp = "0.8"
 rustls-pki-types = { version = "1.16", features = ["std"] }

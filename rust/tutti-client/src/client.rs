@@ -15,11 +15,11 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{timeout, MissedTickBehavior};
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
 use tutti_protocol::names::{is_valid_wire_group, split_specific, MAX_WIRE_NAME_LENGTH};
 use tutti_protocol::{
-    codec, decode, encode, ErrorCode, Frame, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION,
+    decode, encode, ErrorCode, Frame, FrameCodec, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION,
 };
 
 #[cfg(test)]
@@ -64,11 +64,13 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Broker(code, msg) => write!(f, "{code:?}: {msg}"),
+            Self::Broker(code, msg) => write!(f, "{code}: {msg}"),
             Self::Connection(msg) => write!(f, "{msg}"),
         }
     }
 }
+
+impl std::error::Error for Error {}
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -807,7 +809,7 @@ struct Link<'a> {
     up: bool,
 }
 
-type Conn = Framed<Stream, LengthDelimitedCodec>;
+type Conn = Framed<Stream, FrameCodec>;
 
 struct Welcome {
     framed: Conn,
@@ -826,7 +828,7 @@ async fn next_frame(framed: &mut Conn) -> std::result::Result<Frame, String> {
 
 /// CHALLENGE, HELLO, WELCOME.
 async fn handshake(stream: Stream, proc_key: &str) -> std::result::Result<Welcome, String> {
-    let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
+    let mut framed = Framed::new(stream, FrameCodec::new(DEFAULT_MAX_FRAME_LENGTH as usize));
     match next_frame(&mut framed).await? {
         Frame::Challenge {
             version: PROTOCOL_VERSION,

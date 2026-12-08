@@ -7,12 +7,14 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
-use tutti_protocol::{codec, decode, encode, Frame, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION};
+use tokio_util::codec::Framed;
+use tutti_protocol::{
+    decode, encode, Frame, FrameCodec, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION,
+};
 
 use super::{Client, Config, Dial, Stream};
 
-type Peer = Framed<DuplexStream, LengthDelimitedCodec>;
+type Peer = Framed<DuplexStream, FrameCodec>;
 
 fn config() -> Config {
     Config {
@@ -30,7 +32,7 @@ fn start(cfg: Config, buf: usize) -> (Arc<Client>, mpsc::UnboundedReceiver<Peer>
     let (tx, rx) = mpsc::unbounded_channel();
     let dial: Dial = Arc::new(move || {
         let (ours, theirs) = tokio::io::duplex(buf);
-        let _ = tx.send(Framed::new(theirs, codec(u32::MAX)));
+        let _ = tx.send(Framed::new(theirs, FrameCodec::new(u32::MAX as usize)));
         Box::pin(async move { Ok(Box::new(ours) as Stream) })
     });
     (Client::start_with(cfg, dial), rx)
