@@ -22,7 +22,8 @@ pub struct Config {
     pub max_frame_length: u32,
 
     /// Heartbeat interval announced to clients, in milliseconds.
-    #[arg(long, env = "TUTTI_HEARTBEAT_MS", default_value_t = tutti_protocol::DEFAULT_HEARTBEAT_MS)]
+    #[arg(long, env = "TUTTI_HEARTBEAT_MS", default_value_t = tutti_protocol::DEFAULT_HEARTBEAT_MS,
+          value_parser = clap::value_parser!(u32).range(1..))]
     pub heartbeat_ms: u32,
 
     /// Capacity of normal channels.
@@ -49,7 +50,8 @@ pub struct Config {
     pub grace_max_bytes: usize,
 
     /// Outbound queue per connection, in frames; DELIVERs to a full one are dropped.
-    #[arg(long, env = "TUTTI_OUTBOUND_CAPACITY", default_value_t = 10_000)]
+    #[arg(long, env = "TUTTI_OUTBOUND_CAPACITY", default_value_t = 10_000,
+          value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub outbound_capacity: usize,
 
     /// Most members per group; GROUP_ADD beyond it fails with `limit_exceeded`.
@@ -131,6 +133,20 @@ mod tests {
         assert_eq!(c.capacity, [("asgi.http.*".into(), 200), ("a=b".into(), 3)]);
         assert_eq!(c.listen.len(), 2);
         assert_eq!(c.unix_mode, 0o660);
+    }
+
+    #[test]
+    fn zero_heartbeat_or_outbound_capacity_is_refused() {
+        for flag in ["--heartbeat-ms", "--outbound-capacity"] {
+            assert!(
+                Config::try_parse_from(["tutti-broker", flag, "0"]).is_err(),
+                "{flag}"
+            );
+            assert!(
+                Config::try_parse_from(["tutti-broker", flag, "1"]).is_ok(),
+                "{flag}"
+            );
+        }
     }
 
     #[test]
