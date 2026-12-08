@@ -23,7 +23,10 @@ use crate::metrics;
 use crate::state::{Conn, State};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a closing connection may take to write out its queue.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a closing connection may take to write GOODBYE.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct ConnOpts {
@@ -78,7 +81,14 @@ where
     if sink.send(challenge).await.is_err() {
         return;
     }
-    let hello = match timeout(HELLO_TIMEOUT, source.next()).await {
+    let next = tokio::select! {
+        () = shutdown.cancelled() => {
+            let _ = timeout(GOODBYE_TIMEOUT, sink.send(goodbye(goodbye::SHUTDOWN))).await;
+            return;
+        }
+        next = timeout(HELLO_TIMEOUT, source.next()) => next,
+    };
+    let hello = match next {
         Ok(Some(Ok(body))) => decode(&body.freeze()),
         Ok(Some(Err(e))) if is_too_large(&e) => {
             metrics::inc(&state.metrics.handshake_failures);
@@ -140,101 +150,160 @@ where
     tracing::debug!("connected");
     state.metrics.connections.fetch_add(1, Ordering::Relaxed);
 
-    let counting = state.clone();
-    let count = move |frame: &Bytes| {
-        if let Some(op) = peek_opcode(frame) {
-            metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
-        }
-    };
-    // The codec refuses these; they'd fail the write and come back forever.
-    let max = opts.max_frame_length as usize;
-    let fitting = state.clone();
-    let fits = move |frame: &Bytes| {
-        let fits = frame.len() <= max;
-        if !fits {
-            metrics::inc(&fitting.metrics.dropped_too_large);
-        }
-        fits
-    };
-    // Writes the kept DELIVERs first, then the queue. On a write error, hands back the
-    // frames none of which reached the socket, and its queue, so undelivered DELIVERs can
-    // go to the grace buffer.
-    let mut writer = tokio::spawn(async move {
-        let mut rx = rx;
-        let mut batch = replay;
-        loop {
-            batch.retain(&fits);
-            batch.iter().for_each(&count);
-            if let Err(unwritten) = write_batch(&mut sink, &batch).await {
-                batch.drain(..unwritten);
-                return Some((batch, rx));
-            }
-            batch.clear();
-            batch.shrink_to(1024);
-            let Some(first) = rx.recv().await else {
-                break;
-            };
-            batch.push(first);
-            while let Ok(more) = rx.try_recv() {
-                batch.push(more);
-            }
-        }
-        let _ = SinkExt::<Bytes>::close(&mut sink).await;
-        None
-    });
-
     let proc_key = conn.proc_key.clone();
-    let mut unsent = None;
-    let mut writer_done = false;
+    let stop = CancellationToken::new();
+    let idle = idle_timeout(&opts);
+    let mut writer = tokio::spawn(write_loop(
+        sink,
+        rx,
+        replay,
+        state.clone(),
+        opts.max_frame_length as usize,
+        idle,
+        stop.clone(),
+    ));
     // A failed write means the peer is gone: end now, without waiting for the reader
     // to notice, so senders switch to the grace buffer.
-    let reason = tokio::select! {
-        reason = read_loop(&mut source, &state, &conn, &opts, &shutdown) => reason,
-        out = &mut writer => {
-            writer_done = true;
-            unsent = out.ok().flatten();
-            None
-        }
+    let (reason, done) = tokio::select! {
+        reason = read_loop(&mut source, &state, &conn, &opts, &shutdown) => (reason, None),
+        out = &mut writer => (None, Some(out)),
     };
-    if let Some(reason) = reason {
-        conn.push(|| goodbye(reason));
-    }
     state.on_disconnect(&conn);
     state.metrics.connections.fetch_sub(1, Ordering::Relaxed);
     tracing::debug!(?reason, "disconnected");
     drop(conn);
-    if !writer_done {
-        match timeout(DRAIN_TIMEOUT, &mut writer).await {
-            Ok(out) => unsent = out.ok().flatten(),
-            Err(_) => writer.abort(),
-        }
+    let out = match done {
+        Some(out) => out,
+        None => match timeout(DRAIN_TIMEOUT, &mut writer).await {
+            Ok(out) => out,
+            Err(_) => {
+                stop.cancel();
+                writer.await
+            }
+        },
+    };
+    let Ok(Written {
+        sink,
+        mut unsent,
+        mut rx,
+    }) = out
+    else {
+        return;
+    };
+    rx.close();
+    while let Ok(frame) = rx.try_recv() {
+        unsent.push(frame);
     }
-    if let Some((mut frames, mut rx)) = unsent {
-        rx.close();
-        while let Ok(frame) = rx.try_recv() {
-            frames.push(frame);
-        }
-        state.keep_unsent(&proc_key, &frames);
+    state.keep_unsent(&proc_key, &unsent);
+    if let Some(mut sink) = sink {
+        let _ = timeout(GOODBYE_TIMEOUT, async {
+            if let Some(reason) = reason {
+                sink.send(goodbye(reason)).await?;
+            }
+            SinkExt::<Bytes>::close(&mut sink).await
+        })
+        .await;
     }
 }
 
-/// Writes and flushes `batch`. On failure, the index of the first frame of the unwritten
-/// tail: frames before it were at least partly handed to the stream, so they're never
-/// sent again (at most once).
+fn idle_timeout(opts: &ConnOpts) -> Duration {
+    Duration::from_millis(u64::from(opts.heartbeat_ms) * 3)
+}
+
+/// What the writer leaves: the sink if it's still whole, the frames it never wrote,
+/// and its queue.
+struct Written<W> {
+    sink: Option<FramedWrite<W, LengthDelimitedCodec>>,
+    unsent: Vec<Bytes>,
+    rx: mpsc::Receiver<Bytes>,
+}
+
+/// Writes the kept DELIVERs first, then the queue, until the queue closes, a write
+/// fails or takes longer than `write_timeout`, or `stop`.
+async fn write_loop<W: AsyncWrite + Unpin>(
+    mut sink: FramedWrite<W, LengthDelimitedCodec>,
+    mut rx: mpsc::Receiver<Bytes>,
+    mut batch: Vec<Bytes>,
+    state: Arc<State>,
+    max_frame_length: usize,
+    write_timeout: Duration,
+    stop: CancellationToken,
+) -> Written<W> {
+    loop {
+        // The codec refuses these; they'd fail the write and come back forever.
+        batch.retain(|frame| {
+            let fits = frame.len() <= max_frame_length;
+            if !fits {
+                metrics::inc(&state.metrics.dropped_too_large);
+            }
+            fits
+        });
+        let mut fed = 0;
+        let written = tokio::select! {
+            ok = timeout(write_timeout, write_batch(&mut sink, &batch, &mut fed)) => ok == Ok(true),
+            () = stop.cancelled() => false,
+        };
+        let sent = if written {
+            batch.len()
+        } else {
+            first_unwritten(&sink, &batch, fed)
+        };
+        for frame in &batch[..sent] {
+            if let Some(op) = peek_opcode(frame) {
+                metrics::inc(&state.metrics.frames_out[usize::from(op)]);
+            }
+        }
+        if !written {
+            batch.drain(..sent);
+            return Written {
+                sink: None,
+                unsent: batch,
+                rx,
+            };
+        }
+        batch.clear();
+        batch.shrink_to(1024);
+        let first = tokio::select! {
+            first = rx.recv() => first,
+            () = stop.cancelled() => None,
+        };
+        let Some(first) = first else {
+            return Written {
+                sink: Some(sink),
+                unsent: batch,
+                rx,
+            };
+        };
+        batch.push(first);
+        while let Ok(more) = rx.try_recv() {
+            batch.push(more);
+        }
+    }
+}
+
+/// Writes and flushes `batch`, counting in `fed` the frames handed to the sink.
 async fn write_batch<W: AsyncWrite + Unpin>(
     sink: &mut FramedWrite<W, LengthDelimitedCodec>,
     batch: &[Bytes],
-) -> Result<(), usize> {
-    let mut fed = 0;
+    fed: &mut usize,
+) -> bool {
     for frame in batch {
         if sink.feed(frame.clone()).await.is_err() {
-            break;
+            return false;
         }
-        fed += 1;
+        *fed += 1;
     }
-    if fed == batch.len() && SinkExt::<Bytes>::flush(sink).await.is_ok() {
-        return Ok(());
-    }
+    SinkExt::<Bytes>::flush(sink).await.is_ok()
+}
+
+/// After a failed or cut-off write, the index of the first frame of the unwritten
+/// tail: frames before it were at least partly handed to the stream, so they're never
+/// sent again (at most once).
+fn first_unwritten<W>(
+    sink: &FramedWrite<W, LengthDelimitedCodec>,
+    batch: &[Bytes],
+    fed: usize,
+) -> usize {
     let mut left = sink.write_buffer().len();
     let mut unwritten = fed;
     while let Some(frame) = unwritten.checked_sub(1).map(|i| &batch[i]) {
@@ -249,7 +318,7 @@ async fn write_batch<W: AsyncWrite + Unpin>(
         unwritten = batch.len() - unwritten,
         "write failed"
     );
-    Err(unwritten)
+    unwritten
 }
 
 async fn read_loop<S>(
@@ -262,7 +331,7 @@ async fn read_loop<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let idle = Duration::from_millis(u64::from(opts.heartbeat_ms) * 3);
+    let idle = idle_timeout(opts);
     loop {
         let next = tokio::select! {
             () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
@@ -295,11 +364,16 @@ where
                 return Some(goodbye::BAD_FRAME);
             }
         };
-        // Waits for outbound room, so a client that stops reading stalls its own
-        // reader until it disconnects; heartbeat timeouts don't fire meanwhile.
+        // Waits for outbound room, so a client that stops reading stalls its own reader.
         if let Some(reply) = reply {
-            if !conn.send(encode(&reply)).await {
-                return None;
+            let sent = tokio::select! {
+                () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
+                sent = timeout(idle, conn.send(encode(&reply))) => sent,
+            };
+            match sent {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(_) => return Some(goodbye::TIMEOUT),
             }
         }
     }
@@ -446,8 +520,125 @@ mod tests {
         }
     }
 
+    type Peer = tokio_util::codec::Framed<tokio::io::DuplexStream, LengthDelimitedCodec>;
+
+    fn opts(heartbeat_ms: u32, outbound_capacity: usize) -> Arc<ConnOpts> {
+        Arc::new(ConnOpts {
+            server_id: "test".into(),
+            max_frame_length: 1 << 20,
+            heartbeat_ms,
+            outbound_capacity,
+        })
+    }
+
+    /// A connection over an in-memory pipe of `buffer` bytes, past the handshake.
+    async fn connect(
+        state: &Arc<State>,
+        opts: Arc<ConnOpts>,
+        shutdown: &CancellationToken,
+        buffer: usize,
+    ) -> (Peer, tokio::task::JoinHandle<()>) {
+        let (ours, theirs) = tokio::io::duplex(buffer);
+        let task = tokio::spawn(run(theirs, state.clone(), opts, shutdown.clone()));
+        let mut peer = Peer::new(ours, codec(1 << 20));
+        async fn next(p: &mut Peer) -> Frame {
+            decode(&p.next().await.unwrap().unwrap().freeze()).unwrap()
+        }
+        assert!(matches!(next(&mut peer).await, Frame::Challenge { .. }));
+        peer.send(encode(&Frame::Hello {
+            version: PROTOCOL_VERSION,
+            proc_key: "p!".into(),
+            auth: Bytes::new(),
+        }))
+        .await
+        .unwrap();
+        assert!(matches!(next(&mut peer).await, Frame::Welcome { .. }));
+        (peer, task)
+    }
+
+    /// Sends PINGs and never reads the PONGs.
+    fn flood(peer: Peer) -> futures_util::stream::SplitStream<Peer> {
+        let (mut sink, stream) = peer.split::<Bytes>();
+        tokio::spawn(async move {
+            let ping = encode(&Frame::Ping { nonce: 1 });
+            while sink.send(ping.clone()).await.is_ok() {}
+        });
+        stream
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reader_stuck_on_a_full_queue_sees_shutdown_and_says_goodbye() {
+        let state = Arc::new(State::new(Default::default()));
+        let shutdown = CancellationToken::new();
+        let (peer, task) = connect(&state, opts(5000, 1), &shutdown, 64).await;
+        let mut pongs = flood(peer);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shutdown.cancel();
+        let mut last = None;
+        while let Some(Ok(body)) = pongs.next().await {
+            last = Some(decode(&body.freeze()).unwrap());
+        }
+        assert_eq!(
+            last,
+            Some(Frame::Goodbye {
+                reason: goodbye::SHUTDOWN.into()
+            })
+        );
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_that_stops_reading_is_dropped() {
+        let state = Arc::new(State::new(Default::default()));
+        let shutdown = CancellationToken::new();
+        let (peer, task) = connect(&state, opts(100, 1), &shutdown, 64).await;
+        let _pongs = flood(peer);
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delivers_stuck_behind_a_stalled_write_go_to_grace() {
+        let state = Arc::new(State::new(Default::default()));
+        let shutdown = CancellationToken::new();
+        let (_peer, task) = connect(&state, opts(100, 1000), &shutdown, 64).await;
+        for i in 0..100u32 {
+            state
+                .send(
+                    "x.p!a".into(),
+                    Duration::from_secs(60),
+                    &Bytes::from(i.to_string()),
+                )
+                .unwrap();
+        }
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(1);
+        let (_conn, kept) = state.register("p!".into(), tx).unwrap();
+        assert!(kept.len() > 90, "{}", kept.len());
+        assert_eq!(kept.last().unwrap().1, "99");
+    }
+
     fn frames(n: usize) -> Vec<Bytes> {
         (0..n).map(|i| Bytes::from(vec![i as u8; 10])).collect()
+    }
+
+    async fn write(
+        sink: &mut FramedWrite<Breaks, LengthDelimitedCodec>,
+        batch: &[Bytes],
+    ) -> Result<(), usize> {
+        let mut fed = 0;
+        if write_batch(sink, batch, &mut fed).await {
+            return Ok(());
+        }
+        Err(first_unwritten(sink, batch, fed))
     }
 
     #[tokio::test]
@@ -461,7 +652,7 @@ mod tests {
             },
             codec(1024),
         );
-        assert_eq!(write_batch(&mut sink, &batch).await, Err(3));
+        assert_eq!(write(&mut sink, &batch).await, Err(3));
         assert_eq!(sink.get_ref().got.len(), 30);
 
         // Fails while making room mid-batch: frames never encoded are unwritten too.
@@ -473,7 +664,7 @@ mod tests {
             codec(1024),
         );
         sink.set_backpressure_boundary(28);
-        assert_eq!(write_batch(&mut sink, &batch).await, Err(1));
+        assert_eq!(write(&mut sink, &batch).await, Err(1));
 
         let mut sink = FramedWrite::new(
             Breaks {
@@ -482,6 +673,6 @@ mod tests {
             },
             codec(1024),
         );
-        assert_eq!(write_batch(&mut sink, &batch).await, Ok(()));
+        assert_eq!(write(&mut sink, &batch).await, Ok(()));
     }
 }

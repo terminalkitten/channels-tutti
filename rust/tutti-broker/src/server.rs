@@ -16,7 +16,8 @@ use crate::config::Config;
 use crate::conn::{self, ConnOpts};
 use crate::state::{Limits, State};
 
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+// Longer than a connection takes to drain its queue and say GOODBYE.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(4);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 enum Listener {
@@ -114,7 +115,7 @@ impl Server {
     }
 
     /// Serves until `shutdown` resolves, then sends GOODBYE `shutdown` to every client
-    /// and waits up to 2 s for connections to close.
+    /// and waits up to 4 s for connections to close.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
         let token = CancellationToken::new();
         let tracker = TaskTracker::new();
