@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;

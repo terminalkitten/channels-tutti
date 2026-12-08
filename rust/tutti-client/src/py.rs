@@ -322,6 +322,7 @@ fn forget_lander(key: usize, lander: &Arc<Lander>) {
 }
 
 fn new_lander(event_loop: &Bound<'_, PyAny>, key: usize) -> PyResult<Arc<Lander>> {
+    static SWEEPER: PerProcess<()> = PerProcess::new();
     let py = event_loop.py();
     let loop_ref = match PyWeakrefReference::new_with(event_loop, LoopGone(key)) {
         Ok(r) => LoopRef::Weak(r.unbind()),
@@ -334,7 +335,6 @@ fn new_lander(event_loop: &Bound<'_, PyAny>, key: usize) -> PyResult<Arc<Lander>
         event_loop: loop_ref,
         queue: Mutex::default(),
     });
-    static SWEEPER: PerProcess<()> = PerProcess::new();
     SWEEPER.get_or_init(|| {
         runtime::handle().spawn(sweep_landers());
     });
@@ -529,7 +529,6 @@ impl Client {
         hosts, *, tls=None, expiry=60.0, local_capacity=100,
         connect_timeout=5.0, heartbeat_ms=None, worker_threads=None,
     ))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         hosts: Vec<String>,
         tls: Option<HashMap<String, String>>,

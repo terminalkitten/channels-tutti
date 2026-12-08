@@ -270,7 +270,6 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use pyo3::prelude::*;
     use pyo3::types::PyList;

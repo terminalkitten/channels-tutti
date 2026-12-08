@@ -903,10 +903,8 @@ impl Link<'_> {
             .max_frame_length
             .store(max_frame_length, Ordering::Relaxed);
         let generation = client.generation.load(Ordering::SeqCst);
-        let restarted = self
-            .server_id
-            .replace(server_id.clone())
-            .is_some_and(|old| old != server_id);
+        let restarted = self.server_id.as_ref().is_some_and(|old| *old != server_id);
+        *self.server_id = Some(server_id);
         client.stats.connects.fetch_add(1, Ordering::Relaxed);
         self.up = true;
         let _ = self.state.send(State::Up);

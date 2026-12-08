@@ -23,7 +23,7 @@ pub fn generation() -> u64 {
                 FORKS.fetch_add(1, Ordering::Relaxed);
             }
             // SAFETY: the handler only bumps an atomic, which is async-signal-safe.
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "pthread_atfork has no safe wrapper")]
             let rc = unsafe { libc::pthread_atfork(None, None, Some(child)) };
             rc == 0
         });
