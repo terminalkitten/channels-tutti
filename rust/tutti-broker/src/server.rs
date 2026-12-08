@@ -13,7 +13,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::config::Config;
+use crate::config::{Config, Listen};
 use crate::conn::{self, ConnOpts};
 use crate::state::{Limits, State};
 use crate::tls::PeerId;
@@ -67,8 +67,8 @@ impl Server {
             _ => None,
         };
         let mut listeners = Vec::new();
-        for url in &config.listen {
-            let mut listener = bind_one(url, config.unix_mode).await?;
+        for listen in &config.listen {
+            let mut listener = bind_one(listen, config.unix_mode).await?;
             if let Listener::Tcp(l, acceptor) = &mut listener {
                 let addr = l.local_addr()?;
                 *acceptor = tls.clone();
@@ -305,23 +305,24 @@ pub(crate) async fn accept_failed(e: io::Error) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-async fn bind_one(url: &str, #[allow(unused)] unix_mode: u32) -> io::Result<Listener> {
-    if let Some(addr) = url.strip_prefix("tcp://") {
-        let listener = TcpListener::bind(addr).await?;
-        tracing::info!(addr = %listener.local_addr()?, "listening (tcp)");
-        return Ok(Listener::Tcp(listener, None));
-    }
-    if let Some(path) = url.strip_prefix("unix://") {
+async fn bind_one(
+    listen: &Listen,
+    #[cfg_attr(not(unix), expect(unused_variables))] unix_mode: u32,
+) -> io::Result<Listener> {
+    match listen {
+        Listen::Tcp(addr) => {
+            let listener = TcpListener::bind(addr).await?;
+            tracing::info!(addr = %listener.local_addr()?, "listening (tcp)");
+            Ok(Listener::Tcp(listener, None))
+        }
         #[cfg(unix)]
-        return bind_unix(PathBuf::from(path), unix_mode);
+        Listen::Unix(path) => bind_unix(path.clone(), unix_mode),
         #[cfg(not(unix))]
-        return Err(invalid(format!(
-            "unix sockets aren't supported on this platform: {path}"
-        )));
+        Listen::Unix(path) => Err(invalid(format!(
+            "unix sockets aren't supported on this platform: {}",
+            path.display()
+        ))),
     }
-    Err(invalid(format!(
-        "--listen {url:?}: expected tcp://host:port or unix:///path"
-    )))
 }
 
 #[cfg(unix)]

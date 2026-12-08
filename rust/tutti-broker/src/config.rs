@@ -1,4 +1,6 @@
-use clap::Parser;
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
 
 /// tutti broker: a fast channel layer backend for Django Channels.
 #[derive(Debug, Parser)]
@@ -9,9 +11,10 @@ pub struct Config {
         long,
         env = "TUTTI_LISTEN",
         value_delimiter = ',',
-        default_value = "unix:///run/tutti.sock"
+        default_value = "unix:///run/tutti.sock",
+        value_parser = parse_listen
     )]
-    pub listen: Vec<String>,
+    pub listen: Vec<Listen>,
 
     /// File mode for Unix sockets, in octal.
     #[arg(long, env = "TUTTI_UNIX_MODE", default_value = "0600", value_parser = parse_octal)]
@@ -86,9 +89,9 @@ pub struct Config {
     #[arg(long, env = "TUTTI_METRICS_LISTEN")]
     pub metrics_listen: Option<String>,
 
-    /// Log format: `text` or `json`.
-    #[arg(long, env = "TUTTI_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
-    pub log_format: String,
+    /// Log format.
+    #[arg(long, env = "TUTTI_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
+    pub log_format: LogFormat,
 
     /// TLS certificate chain (PEM) for TCP listeners. Needs `--tls-key`.
     #[arg(long, env = "TUTTI_TLS_CERT", requires = "tls_key")]
@@ -105,6 +108,31 @@ pub struct Config {
     /// Reject FLUSH requests.
     #[arg(long, env = "TUTTI_DISABLE_FLUSH")]
     pub disable_flush: bool,
+}
+
+/// A `--listen` address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listen {
+    /// `tcp://host:port`
+    Tcp(String),
+    /// `unix:///path`
+    Unix(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+fn parse_listen(s: &str) -> Result<Listen, String> {
+    if let Some(addr) = s.strip_prefix("tcp://") {
+        Ok(Listen::Tcp(addr.to_owned()))
+    } else if let Some(path) = s.strip_prefix("unix://") {
+        Ok(Listen::Unix(path.into()))
+    } else {
+        Err("expected tcp://host:port or unix:///path".into())
+    }
 }
 
 fn parse_capacity(s: &str) -> Result<(String, usize), String> {
@@ -124,7 +152,8 @@ mod tests {
     #[test]
     fn defaults() {
         let c = Config::try_parse_from(["tutti-broker"]).unwrap();
-        assert_eq!(c.listen, ["unix:///run/tutti.sock"]);
+        assert_eq!(c.listen, [Listen::Unix("/run/tutti.sock".into())]);
+        assert_eq!(c.log_format, LogFormat::Text);
         assert_eq!(c.unix_mode, 0o600);
         assert!(!c.disable_flush);
     }
@@ -146,8 +175,24 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(c.capacity, [("asgi.http.*".into(), 200), ("a=b".into(), 3)]);
-        assert_eq!(c.listen.len(), 2);
+        assert_eq!(
+            c.listen,
+            [
+                Listen::Tcp("127.0.0.1:7100".into()),
+                Listen::Unix("/tmp/t.sock".into())
+            ]
+        );
         assert_eq!(c.unix_mode, 0o660);
+    }
+
+    #[test]
+    fn listen_needs_a_scheme_and_log_format_a_known_name() {
+        for args in [
+            ["tutti-broker", "--listen", "127.0.0.1:7100"],
+            ["tutti-broker", "--log-format", "xml"],
+        ] {
+            assert!(Config::try_parse_from(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

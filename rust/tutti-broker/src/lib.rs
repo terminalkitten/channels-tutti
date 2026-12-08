@@ -9,5 +9,5 @@ mod server;
 pub mod state;
 mod tls;
 
-pub use config::Config;
+pub use config::{Config, Listen, LogFormat};
 pub use server::Server;
