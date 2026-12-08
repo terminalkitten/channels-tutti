@@ -1,19 +1,13 @@
 //! One tokio runtime per OS process, rebuilt after `fork()`.
 //!
-//! pyo3-async-runtimes' own tokio runtime is a process-wide static: in a forked child
-//! (gunicorn, uvicorn workers) it has no worker threads and futures never run. This
-//! module plugs a fork-aware runtime into pyo3-async-runtimes' generic API instead.
+//! A process-wide static runtime has no worker threads in a forked child (gunicorn,
+//! uvicorn workers), so its futures never run.
 
 use std::convert::Infallible;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::task::{Context, Poll};
 
 use arc_swap::ArcSwapOption;
-use pyo3_async_runtimes::generic::{ContextExt, JoinError, Runtime as GenericRuntime};
-use pyo3_async_runtimes::TaskLocals;
 use tokio::runtime::{Builder, Handle, Runtime};
 
 static FORKS: AtomicU64 = AtomicU64::new(0);
@@ -142,68 +136,6 @@ pub fn try_handle() -> std::io::Result<Handle> {
 /// [`try_handle`], for callers that ran it before in this process.
 pub fn handle() -> Handle {
     try_handle().expect("can't start the tokio runtime")
-}
-
-/// pyo3-async-runtimes adapter: spawns Python-awaited futures on [`handle`].
-pub struct ProcRuntime;
-
-pub struct Join(tokio::task::JoinHandle<()>);
-pub struct JoinErr(tokio::task::JoinError);
-
-impl JoinError for JoinErr {
-    fn is_panic(&self) -> bool {
-        self.0.is_panic()
-    }
-    fn into_panic(self) -> Box<dyn std::any::Any + Send + 'static> {
-        self.0.into_panic()
-    }
-}
-
-impl Future for Join {
-    type Output = Result<(), JoinErr>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx).map_err(JoinErr)
-    }
-}
-
-impl GenericRuntime for ProcRuntime {
-    type JoinError = JoinErr;
-    type JoinHandle = Join;
-
-    fn spawn<F>(fut: F) -> Self::JoinHandle
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        Join(handle().spawn(fut))
-    }
-
-    fn spawn_blocking<F>(f: F) -> Self::JoinHandle
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        Join(handle().spawn_blocking(f))
-    }
-}
-
-tokio::task_local! {
-    static TASK_LOCALS: std::cell::OnceCell<TaskLocals>;
-}
-
-impl ContextExt for ProcRuntime {
-    fn scope<F, R>(locals: TaskLocals, fut: F) -> Pin<Box<dyn Future<Output = R> + Send>>
-    where
-        F: Future<Output = R> + Send + 'static,
-    {
-        let cell = std::cell::OnceCell::new();
-        let _ = cell.set(locals);
-        Box::pin(TASK_LOCALS.scope(cell, fut))
-    }
-
-    fn get_task_locals() -> Option<TaskLocals> {
-        TASK_LOCALS
-            .try_with(|c| c.get().cloned())
-            .unwrap_or_default()
-    }
 }
 
 #[cfg(test)]
