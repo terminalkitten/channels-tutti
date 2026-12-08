@@ -155,7 +155,7 @@ struct W(Vec<u8>);
 
 impl W {
     fn new(opcode: u8, fields: u32, extra: usize) -> Self {
-        let mut w = Self(Vec::with_capacity(16 + extra));
+        let mut w = Self(Vec::with_capacity(24 + extra));
         ok(wr::write_array_len(&mut w.0, fields + 1));
         w.uint(opcode.into());
         w
