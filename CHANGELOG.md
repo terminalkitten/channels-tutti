@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: warns about TLS on a non-loopback address without `--tls-client-ca`.
 - `tutti-broker`: refuses to start on a Unix socket a running broker answers on, creates the
   socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
+- Messages nest at most 256 deep (msgpack allows 1024); deeper raises `ValueError`.
+  1024 levels overflowed musl's 128 KiB thread stacks.
 
 ### Fixed
 

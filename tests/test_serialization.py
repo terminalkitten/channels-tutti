@@ -91,12 +91,14 @@ def nested(depth: int) -> list:
     return value
 
 
-def test_nesting_limit_matches_msgpack():
-    assert pack(nested(1024)) == msgpack.packb(nested(1024))
+def test_nesting_limit():
+    # Lower than msgpack's 1024: deeper nesting overflows musl's 128 KiB thread stacks.
+    assert pack(nested(256)) == msgpack.packb(nested(256))
+    assert unpack(pack(nested(256))) == nested(256)
     with pytest.raises(ValueError, match="recursion limit exceeded"):
-        msgpack.packb(nested(1025))
-    with pytest.raises(ValueError, match="recursion limit exceeded"):
-        pack(nested(1025))
+        pack(nested(257))
+    with pytest.raises(ValueError, match="nesting too deep"):
+        unpack(msgpack.packb(nested(257)))
 
 
 def test_very_deep_input_fails_cleanly():
