@@ -53,13 +53,9 @@ impl Server {
             if let Listener::Tcp(l, acceptor) = &mut listener {
                 let addr = l.local_addr()?;
                 *acceptor = tls.clone();
-                if acceptor.is_none() && !addr.ip().is_loopback() {
-                    tracing::warn!(
-                        %addr,
-                        "listening on a non-loopback address WITHOUT TLS: anyone who can \
-                         reach it can read and send every message; use --tls-cert and \
-                         --tls-client-ca"
-                    );
+                let mtls = config.tls_client_ca.is_some();
+                if let Some(warning) = exposure(addr, acceptor.is_some(), mtls) {
+                    tracing::warn!(%addr, "{warning}");
                 }
             }
             listeners.push(listener);
@@ -234,6 +230,20 @@ impl Server {
     }
 }
 
+/// Why a TCP listener on `addr` lets anyone who can reach it in, if it does.
+fn exposure(addr: SocketAddr, tls: bool, mtls: bool) -> Option<&'static str> {
+    if addr.ip().is_loopback() || mtls {
+        return None;
+    }
+    Some(if tls {
+        "listening on a non-loopback address with TLS but WITHOUT client certificates: \
+         anyone who can reach it can read and send every message; use --tls-client-ca"
+    } else {
+        "listening on a non-loopback address WITHOUT TLS: anyone who can reach it can \
+         read and send every message; use --tls-cert and --tls-client-ca"
+    })
+}
+
 async fn accept_failed(e: io::Error) {
     tracing::warn!(error = %e, "accept failed");
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -279,4 +289,19 @@ fn bind_unix(path: PathBuf, mode: u32) -> io::Result<Listener> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
     tracing::info!(path = %path.display(), mode = format!("{mode:o}"), "listening (unix)");
     Ok(Listener::Unix(listener, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_listeners_are_flagged() {
+        let public: SocketAddr = "192.0.2.1:7100".parse().unwrap_or_else(|_| unreachable!());
+        let local: SocketAddr = "127.0.0.1:7100".parse().unwrap_or_else(|_| unreachable!());
+        assert!(exposure(public, false, false).is_some());
+        assert!(exposure(public, true, false).is_some());
+        assert!(exposure(public, true, true).is_none());
+        assert!(exposure(local, false, false).is_none());
+    }
 }
