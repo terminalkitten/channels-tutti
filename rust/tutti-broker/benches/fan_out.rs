@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "panicking is how tests and benches fail"
+)]
 
 use std::hint::black_box;
 use std::sync::Arc;
