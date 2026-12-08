@@ -249,7 +249,14 @@ impl Client {
                 rx: Some(rx),
                 recv_channel: recv_channel.as_deref(),
             };
-            if self.generation.load(Ordering::SeqCst) != generation {
+            // A reconnect may have cleared `pending` since `generation` was read. Then the
+            // next connection would send the frame with no one waiting for its reply.
+            // The connection is not Up again until it has cleared `pending`, so check Up
+            // first, then that the entry survived.
+            if self.generation.load(Ordering::SeqCst) != generation
+                || !matches!(*self.state.borrow(), State::Up)
+                || !self.pending.contains_key(&req_id)
+            {
                 continue;
             }
             if self
@@ -625,8 +632,10 @@ async fn connection(
             }
             return;
         };
-        c.generation.fetch_add(1, Ordering::SeqCst);
+        // Leave Up before moving to the next generation: a request that read the new
+        // generation then sees it's not Up (see `request`).
         let _ = state.send(State::Connecting(Some(reason)));
+        c.generation.fetch_add(1, Ordering::SeqCst);
         c.fail_pending();
         let hold = Duration::from_millis(c.bounce_hold_ms.swap(0, Ordering::SeqCst));
         drop(c);
