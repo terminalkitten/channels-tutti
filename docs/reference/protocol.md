@@ -5,10 +5,16 @@ sidebar:
   order: 2
 ---
 
-Tutti clients and the broker speak this protocol over TCP, TLS or a Unix socket. You only need it
-to write a client of your own; the Django layer handles it for you.
+Tutti clients and the broker speak this protocol over TCP, TLS or a Unix socket.
+
+:::note
+You only need this page to write a client of your own. The Django layer handles the protocol
+for you.
+:::
 
 ## 1. Framing
+
+::image[A frame: a u32 big-endian length, then a msgpack array of opcode and fields]{src="img/protocol-frame.svg"}
 
 - Every frame is `u32 BE length` followed by `length` bytes of body.
 - Body: one msgpack **array**. Element 0 is the opcode, an unsigned int (a positive fixint for `0x01`–`0x7f`, a uint 8 for `0x80` and up, which don't fit a fixint). The remaining elements are fields, in the order listed below. The array length must match the field count exactly, and nothing may follow the array.
@@ -21,6 +27,9 @@ to write a client of your own; the Django layer handles it for you.
 
 **Process keys.** A specific channel is named `[prefix.]token!local_id`, the same shape as channels_redis' `f"{prefix}.{client_prefix}!{uuid}"`. Its *process key* is `token!`: the part after the last `.` before the `!`, plus the `!`. So `specific.abc!x` and `worker.abc!y` both belong to the process that sent HELLO with `abc!`, whatever prefix its caller chose. A name with an empty token (`foo.!x`) belongs to no process.
 
+::image[Handshake: CHALLENGE, HELLO, then WELCOME or GOODBYE]{src="img/protocol-handshake.svg"}
+
+:::details[The handshake as text]
 ```
 client connects (TLS handshake first if enabled)
 broker → CHALLENGE [0x80, protocol_version:u16, nonce:bin(32)]
@@ -29,6 +38,7 @@ client → HELLO     [0x01, protocol_version:u16, proc_key:str, auth:bin]
 broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u32]
      or  GOODBYE   [0x87, reason:str] and close
 ```
+:::
 
 - The broker rejects HELLO if: the version is unsupported (`version`), `auth` isn't empty (`unauthorized`), `proc_key` is invalid (it must match `^[a-zA-Z0-9_-]{1,90}!$`, with no dots, giving `bad_proc_key`), or the `proc_key` is already connected (`proc_key_in_use`; the client generates a new key and retries).
 - The client must send HELLO within 5 s of CHALLENGE, or the broker sends GOODBYE `timeout` and closes. Any other first frame gets GOODBYE `bad_frame`.
@@ -38,7 +48,7 @@ broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u3
 
 | Op | Name | Fields | Reply |
 |---|---|---|---|
-| 0x01 | HELLO | see §2 | WELCOME / GOODBYE |
+| 0x01 | HELLO | see [Handshake](#2-handshake) | WELCOME / GOODBYE |
 | 0x02 | SEND | `req_id, channel, ttl_ms:u32, payload` | OK / ERR |
 | 0x03 | RECV | `req_id, channel` (normal channels only) | RECV_RESULT (whenever a message arrives) / ERR |
 | 0x04 | RECV_CANCEL | `req_id` (of the RECV) | OK (always, even if unknown) |
@@ -61,23 +71,41 @@ broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u3
 | 0x86 | PONG | `nonce:u64` |
 | 0x87 | GOODBYE | `reason:str` (then the broker closes): `version`, `unauthorized`, `bad_proc_key`, `proc_key_in_use`, `too_large`, `bad_frame`, `timeout`, `shutdown` |
 
-ERR codes: `1 channel_full`, `2 invalid_name`, `3 too_large`, `4 unauthorized`, `5 bad_frame`, `6 not_supported`, `7 internal`, `8 limit_exceeded`.
+ERR codes:
+
+| Code | Name |
+|---:|---|
+| 1 | `channel_full` |
+| 2 | `invalid_name` |
+| 3 | `too_large` |
+| 4 | `unauthorized` |
+| 5 | `bad_frame` |
+| 6 | `not_supported` |
+| 7 | `internal` |
+| 8 | `limit_exceeded` |
 
 ## 5. Semantics
 
+::image[Routing: SEND to a specific channel, SEND to a normal channel, and GROUP_SEND]{src="img/protocol-routing.svg"}
+
+### Names and messages
+
 - **Name validation** (both ends, in `tutti_protocol::names`): channel and group names must be ASCII, shorter than 100 characters (Channels' `MAX_NAME_LENGTH`), and match the Channels rules (`^[a-zA-Z\d\-_.]+(![\da-zA-Z\-_.]*)?$` for channels, no `!` for groups). A test compares them against Channels' own validators. On the wire the same characters are allowed but names may be up to 255 characters, because the layer prefixes names Channels has already validated (`asgi.` + name). Invalid wire names get ERR `invalid_name`.
-- **SEND to a specific channel:** the broker looks up the process key (§2). If the process is connected, it pushes `DELIVER([local_id], payload)` into that connection's outbound queue and replies OK. If the process isn't connected, the message goes into the *reconnect grace buffer* for that process key (bounded, TTL = min(ttl, grace)). Capacity for specific channels is enforced **in the receiving client** (it drops the oldest message and logs it). This is a documented deviation from channels_redis, which can raise ChannelFull for remote specific channels.
+- **SEND to a specific channel:** the broker looks up the process key (see [Handshake](#2-handshake)). If the process is connected, it pushes `DELIVER([local_id], payload)` into that connection's outbound queue and replies OK. If the process isn't connected, the message goes into the *reconnect grace buffer* for that process key (bounded, TTL = min(ttl, grace)). Capacity for specific channels is enforced **in the receiving client** (it drops the oldest message and logs it). This is a documented deviation from channels_redis, which can raise ChannelFull for remote specific channels.
 - **SEND to a normal channel:** if waiters exist, pop the first live waiter and send RECV_RESULT. Otherwise, if `len(queue) >= capacity(channel)`, reply ERR `channel_full`. Otherwise push `(deadline(ttl), payload)` and reply OK.
 - **RECV** (normal channels only; a channel containing `!` gets ERR `invalid_name`): pop expired messages, then pop the first live message and reply RECV_RESULT. If none is available, register a waiter `(conn, req_id)`. A waiter is removed by RECV_CANCEL, by its connection closing, or after being served.
 - **GROUP_ADD:** `groups[group][channel] = deadline(group_expiry)`. Refreshing an existing membership updates its expiry.
 - **GROUP_DISCARD:** removes the membership and drops the group when it's empty.
 - **GROUP_SEND:** drop expired memberships, then bucket the live members. Specific members are grouped by process key, and each connected process gets one `DELIVER(local_ids, payload)`. Disconnected processes go to the grace buffer. Normal members are enqueued as with SEND, but `channel_full` is silently ignored (matching channels_redis). Reply OK after routing.
-- **Shutdown:** on SIGTERM or SIGINT the broker stops accepting, sends GOODBYE `shutdown` to every connection, and waits up to 2 s for them to close.
-- **FLUSH:** clears all queues, groups and waiters (waiters receive ERR `internal` "flushed"). Enabled by default and disableable with `--disable-flush`.
 - **Expiry:** `deadline(t)` is the first whole Unix second at or after `now + t`. channels_redis drops a message or membership once its timestamp is `<= int(now) - expiry`, so this matches it exactly: a 3 s TTL lives between 3 and 4 s. The client applies the same rule to its local (specific-channel) queues, using its configured expiry.
 - **Ordering:** messages from one client to one channel are delivered in send order. There is no ordering guarantee across senders. Frames a request causes for the sender itself (such as a DELIVER from GROUP_SEND to a group the sender is in) may arrive before that request's OK.
+
+### Connections
+
 - **Heartbeat:** the client sends PING every `heartbeat_ms` (default 5000). Either side closes the connection after `3 × heartbeat_ms` with no inbound frame (the broker sends GOODBYE `timeout` first). When a connection closes, the broker removes the process from `procs`, drops its waiters, and keeps its specific-channel group memberships until they expire (so a reconnecting process with the same key keeps its groups).
 - **Backpressure:** each connection's outbound queue is a bounded `mpsc` (default 10 000 frames). When it's full, the broker drops the DELIVER, increments a `dropped_slow_consumer` metric, and logs a rate-limited warning. That's at-most-once and within the spec.
+- **Shutdown:** on SIGTERM or SIGINT the broker stops accepting, sends GOODBYE `shutdown` to every connection, and waits up to 2 s for them to close.
+- **FLUSH:** clears all queues, groups and waiters (waiters receive ERR `internal` "flushed"). Enabled by default and disableable with `--disable-flush`.
 
 ## 6. Versioning
 
