@@ -1,7 +1,6 @@
-"""The test project under real ASGI servers, two processes each, with real WebSockets.
+"""The test project under real ASGI servers with real WebSockets.
 
-Two separate server processes per server rather than `--workers 2`: Uvicorn on macOS
-hands every connection to one worker, which wouldn't prove cross-process delivery.
+Two processes per server, not `--workers 2`: Uvicorn on macOS sends every connection to one worker.
 """
 
 import asyncio

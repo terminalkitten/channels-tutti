@@ -70,8 +70,7 @@ async def test_cancelled_local_receive_keeps_the_message(tutti_layer):
 
 
 async def test_cancelling_some_receivers_of_a_group_send_loses_nothing(tutti_layer):
-    # One DELIVER lands on many waiting receives in one batch; cancelling some of them
-    # around the landing must neither lose nor duplicate a message, and keeps order.
+    # Cancelling receives around one batched DELIVER must not lose, duplicate or reorder.
     channels = [await tutti_layer.new_channel() for _ in range(300)]
     for channel in channels:
         await tutti_layer.group_add("crowd", channel)

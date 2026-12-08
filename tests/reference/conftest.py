@@ -1,13 +1,5 @@
-"""Fixtures for the channels_redis reference suite (PLAN.md §10.2).
+"""channels_redis reference suite: ``make_layer`` tests run per backend in ``BACKENDS``.
 
-Every test that uses ``make_layer`` (or a fixture built on it) runs once per backend:
-
-- ``tutti``: ``TuttiLayer`` from the ``tutti_layer_factory`` fixture in ``tests/conftest.py``.
-- ``redis``: ``channels_redis.core.RedisChannelLayer``.
-- ``redis-pubsub``: ``channels_redis.pubsub.RedisPubSubChannelLayer``, only for modules that set
-  ``BACKENDS`` to include it (the ported pubsub tests).
-
-A module picks its backends with a module-level ``BACKENDS`` tuple. A test marked
 ``@pytest.mark.deviation(N)`` is ``xfail(strict=True)`` on ``[tutti]`` only (PLAN.md §13).
 """
 
@@ -93,11 +85,7 @@ def _flush_redis(prefixes: set[str]) -> None:
 
 @pytest.fixture
 def make_layer(request: pytest.FixtureRequest, backend: str) -> Iterator[LayerFactory]:
-    """``make_layer(**kwargs)`` builds a layer for the current backend.
-
-    kwargs are the channels_redis ones (capacity, expiry, group_expiry, channel_capacity,
-    prefix). For ``tutti`` they go to ``tutti_layer_factory``, which configures the broker.
-    """
+    """``make_layer(**kwargs)``: a layer for the current backend, from channels_redis kwargs."""
     if backend == "tutti":
         yield request.getfixturevalue("tutti_layer_factory")
         return

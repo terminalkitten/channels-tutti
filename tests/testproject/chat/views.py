@@ -13,10 +13,7 @@ def room(request: HttpRequest, room: str) -> HttpResponse:
 
 @csrf_exempt
 def trigger(request: HttpRequest, room: str) -> JsonResponse:
-    """Send a chat message to a room from a plain sync view, as real projects do.
-
-    The text is ``?text=`` (GET) or the request body (POST), default ``"triggered"``.
-    """
+    """Sends ``?text=`` (GET) or the body (POST) to a room from a plain sync view."""
     if request.method == "POST":
         text = request.body.decode() or "triggered"
     else:

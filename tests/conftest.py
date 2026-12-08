@@ -110,11 +110,7 @@ def start_broker(broker_binary: Path) -> Iterator[Callable[..., Broker]]:
 
 @pytest.fixture
 def tutti_layer_factory(start_broker: Callable[..., Broker]) -> Callable[..., TuttiLayer]:
-    """`tutti_layer_factory(**kwargs)`: a TuttiLayer on a broker configured to match.
-
-    Takes channels_redis' layer kwargs. Calls with the same broker-side settings share
-    one broker, so layers in one test can talk to each other. Safe from any thread.
-    """
+    """`tutti_layer_factory(**kwargs)`: a TuttiLayer on a matching broker, shared per settings."""
 
     def factory(**kwargs: Any) -> TuttiLayer:
         names = ("prefix", "capacity", "group_expiry", "channel_capacity")

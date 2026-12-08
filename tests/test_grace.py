@@ -25,8 +25,7 @@ async def test_process_away_briefly_loses_no_messages(tutti_layer_factory):
             await sender.group_send("room", {"type": "m", "i": sent + 1})
             sent += 2
         await wait_reconnected(owner, connects)
-        # Before the next drop: replayed messages still in the socket would die with it,
-        # as on any network failure.
+        # Before the next drop: replayed messages still in the socket would die with it.
         got = []
 
         async def receive_round(got=got, n=sent - start):

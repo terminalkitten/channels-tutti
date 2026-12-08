@@ -32,11 +32,7 @@ ECHO_EXTRAS: dict[str, Any] = {
 
 
 def to_json(value: Any) -> Any:
-    """Make a layer-delivered value JSON-safe, keeping the type visible.
-
-    bytes become ``{"__bytes__": hex}``; tuples (which msgpack turns into lists) become
-    ``{"__tuple__": [...]}`` so a layer that changes them shows up in comparisons.
-    """
+    """JSON-safe copy that tags bytes and tuples, so a layer that changes them shows up."""
     if isinstance(value, bytes):
         return {"__bytes__": value.hex()}
     if isinstance(value, tuple):
@@ -93,11 +89,7 @@ class SyncChatConsumer(WebsocketConsumer):
 
 
 class JsonEchoConsumer(AsyncJsonWebsocketConsumer):
-    """Sends each JSON message to its own channel through the layer, then echoes it.
-
-    The echo carries the payload and ``ECHO_EXTRAS`` as they came out of the layer, made
-    JSON-safe with ``to_json``, plus the type names the layer delivered.
-    """
+    """Round-trips each JSON message (plus ``ECHO_EXTRAS``) through the layer and echoes it."""
 
     async def receive_json(self, content: Any, **kwargs: Any) -> None:
         await self.channel_layer.send(
@@ -110,11 +102,7 @@ class JsonEchoConsumer(AsyncJsonWebsocketConsumer):
 
 
 class StreamConsumer(AsyncJsonWebsocketConsumer):
-    """Streams numbered chunks to every viewer of a room, like LLM tokens.
-
-    A client sends ``{"count": n}`` and every viewer (the sender included) receives
-    ``{"seq": i, "text": ...}`` for ``i`` in ``range(n)``, then ``{"done": n}``.
-    """
+    """``{"count": n}`` streams n numbered chunks, then ``{"done": n}``, to every room viewer."""
 
     async def connect(self) -> None:
         self.group = f"stream.{self.scope['url_route']['kwargs']['room']}"
@@ -128,8 +116,7 @@ class StreamConsumer(AsyncJsonWebsocketConsumer):
         await self.channel_layer.group_discard(self.group, self.channel_name)
 
     async def receive_json(self, content: Any, **kwargs: Any) -> None:
-        # Produce in a task: this consumer is a viewer too, and it can only drain its own
-        # channel (capacity 100 by default) between handlers.
+        # In a task: this consumer is a viewer too and only drains its channel between handlers.
         task = asyncio.create_task(self.produce(int(content["count"])))
         self.producers.add(task)
         task.add_done_callback(self.producers.discard)
@@ -150,11 +137,7 @@ class StreamConsumer(AsyncJsonWebsocketConsumer):
 
 
 class WorkerConsumer(AsyncConsumer):
-    """Background worker on the normal channel ``worker-tasks`` (``runworker worker-tasks``).
-
-    ``{"type": "task.echo", "reply_to": <channel>, "value": ...}`` replies
-    ``{"type": "task.result", "value": ...}`` to ``reply_to``.
-    """
+    """``runworker worker-tasks``: replies ``task.result`` with the value to ``reply_to``."""
 
     async def task_echo(self, message: dict) -> None:
         await self.channel_layer.send(
