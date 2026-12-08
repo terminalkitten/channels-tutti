@@ -186,6 +186,39 @@ impl Channel {
     }
 }
 
+mod procs {
+    use super::*;
+
+    /// Connected processes by key. Lock order is a grace shard, then a procs shard:
+    /// the only way to hold a procs guard is through [`Procs::lock`], which locks the
+    /// grace entry first.
+    pub(super) struct Procs(DashMap<String, Arc<Conn>>);
+
+    impl Procs {
+        pub fn new() -> Self {
+            Self(DashMap::new())
+        }
+
+        pub fn get(&self, key: &str) -> Option<Arc<Conn>> {
+            self.0.get(key).map(|c| c.clone())
+        }
+
+        pub fn lock<'a>(
+            &'a self,
+            grace: &'a DashMap<String, Grace>,
+            key: String,
+        ) -> (Entry<'a, String, Grace>, Entry<'a, String, Arc<Conn>>) {
+            let grace = grace.entry(key.clone());
+            (grace, self.0.entry(key))
+        }
+
+        #[cfg(test)]
+        pub fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+}
+
 struct Grace {
     until: Instant,
     items: VecDeque<(Instant, Vec<String>, Bytes)>,
@@ -195,7 +228,7 @@ struct Grace {
 pub struct State {
     limits: Limits,
     next_conn_id: AtomicU64,
-    procs: DashMap<String, Arc<Conn>>,
+    procs: procs::Procs,
     channels: DashMap<String, Channel>,
     groups: DashMap<String, HashMap<String, Instant>>,
     grace: DashMap<String, Grace>,
@@ -208,7 +241,7 @@ impl State {
         Self {
             limits,
             next_conn_id: AtomicU64::new(1),
-            procs: DashMap::new(),
+            procs: procs::Procs::new(),
             channels: DashMap::new(),
             groups: DashMap::new(),
             grace: DashMap::new(),
@@ -220,8 +253,8 @@ impl State {
     /// Registers a process. `None` if its key is already connected. Messages kept for
     /// it while it was away are queued first, ahead of anything sent from now on.
     pub fn register(&self, proc_key: String, tx: mpsc::Sender<Bytes>) -> Option<Arc<Conn>> {
-        let grace = self.grace.entry(proc_key.clone());
-        let Entry::Vacant(slot) = self.procs.entry(proc_key) else {
+        let (grace, procs) = self.procs.lock(&self.grace, proc_key);
+        let Entry::Vacant(slot) = procs else {
             return None;
         };
         let conn = Arc::new(Conn {
@@ -249,11 +282,17 @@ impl State {
     /// memberships stay until they expire, so a process reconnecting with the same key
     /// keeps its groups.
     pub fn on_disconnect(&self, conn: &Conn) {
-        let grace = self.grace.entry(conn.proc_key.clone());
-        let removed = self
-            .procs
-            .remove_if(&conn.proc_key, |_, c| c.id == conn.id)
-            .is_some();
+        let (grace, procs) = self.procs.lock(&self.grace, conn.proc_key.clone());
+        let removed = match procs {
+            Entry::Occupied(c) if c.get().id == conn.id => {
+                c.remove();
+                true
+            }
+            other => {
+                drop(other);
+                false
+            }
+        };
         tracing::debug!(proc_key = conn.proc_key, removed, "on_disconnect");
         if removed && !self.limits.grace.is_zero() {
             grace.or_insert(Grace {
@@ -424,11 +463,11 @@ impl State {
     }
 
     fn deliver(&self, proc_key: &str, local_ids: Vec<String>, ttl: Duration, payload: Bytes) {
-        if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
+        if let Some(conn) = self.procs.get(proc_key) {
             return self.push_deliver(&conn, local_ids, payload);
         }
         let Some(mut grace) = self.grace.get_mut(proc_key) else {
-            if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
+            if let Some(conn) = self.procs.get(proc_key) {
                 self.push_deliver(&conn, local_ids, payload);
             } else {
                 tracing::debug!(proc_key, "dropped DELIVER: process away, no grace buffer");
@@ -480,7 +519,7 @@ impl State {
         let Entry::Occupied(mut grace) = self.grace.entry(proc_key.to_owned()) else {
             // ponytail: no buffer (grace off, or the process already came back and took
             // it): hand them to the new connection, behind what it already got.
-            if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
+            if let Some(conn) = self.procs.get(proc_key) {
                 for (local_ids, payload) in delivers {
                     self.push_deliver(&conn, local_ids, payload);
                 }
