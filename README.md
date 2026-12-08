@@ -8,6 +8,8 @@ msgpack protocol on TCP or Unix sockets. A drop-in replacement for
 
 > Status: early development. Nothing is released yet.
 
+Documentation: <https://terminalkitten.github.io/channels-tutti/>
+
 ## Install
 
 The layer and the broker, from PyPI (the broker wheel puts `tutti-broker` on `PATH`):

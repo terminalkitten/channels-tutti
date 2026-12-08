@@ -22,6 +22,10 @@ check:
     uv run ty check
     uv run pytest
 
+# Serve the docs site at http://127.0.0.1:8002/ (needs Python 3.11+)
+docs:
+    uv run dokk serve
+
 # Format and autofix Rust and Python
 fmt:
     cargo fmt --all

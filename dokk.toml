@@ -1,0 +1,35 @@
+# Tutti documentation, built with dokk: just docs / uv run dokk build
+title = "Tutti"
+description = "A fast Rust-powered channel layer for Django Channels."
+site_url = "https://terminalkitten.github.io/channels-tutti/"
+content_dir = "docs"
+
+[links]
+github = "https://github.com/terminalkitten/channels-tutti"
+edit_url = "https://github.com/terminalkitten/channels-tutti/edit/main/docs/{path}"
+
+[theme]
+style = "vega"
+color = "violet"
+
+[[sidebar]]
+label = "Start"
+items = ["index.md", "getting-started/index.md"]
+
+[[sidebar]]
+autogenerate = "guides"
+
+[[sidebar]]
+label = "Reference"
+items = ["PROTOCOL.md", "DECISIONS.md", "BENCHMARKS.md", "SECURITY.md", "RELEASING.md"]
+
+[[sidebar]]
+label = "Links"
+items = [
+  { label = "GitHub", link = "https://github.com/terminalkitten/channels-tutti" },
+  { label = "PyPI", link = "https://pypi.org/project/channels-tutti/" },
+  { label = "crates.io", link = "https://crates.io/crates/tutti-broker" },
+]
+
+[llms]
+enabled = true
