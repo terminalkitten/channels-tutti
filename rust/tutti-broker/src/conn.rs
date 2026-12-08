@@ -335,6 +335,7 @@ where
     loop {
         let next = tokio::select! {
             () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
+            () = conn.closed() => return None,
             next = timeout(idle, source.next()) => next,
         };
         let body = match next {
@@ -368,6 +369,7 @@ where
         if let Some(reply) = reply {
             let sent = tokio::select! {
                 () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
+                () = conn.closed() => return None,
                 sent = timeout(idle, conn.send(encode(&reply))) => sent,
             };
             match sent {
@@ -584,6 +586,32 @@ mod tests {
                 reason: goodbye::SHUTDOWN.into()
             })
         );
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiter_that_missed_its_result_is_disconnected() {
+        let state = Arc::new(State::new(Default::default()));
+        let shutdown = CancellationToken::new();
+        let (mut peer, task) = connect(&state, opts(5000, 1), &shutdown, 64).await;
+        peer.send(encode(&Frame::Recv {
+            req_id: 1,
+            channel: "q".into(),
+        }))
+        .await
+        .unwrap();
+        let _pongs = flood(peer);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        state
+            .send(
+                "q".into(),
+                Duration::from_secs(60),
+                &Bytes::from_static(b"x"),
+            )
+            .unwrap();
         timeout(Duration::from_secs(5), task)
             .await
             .unwrap()

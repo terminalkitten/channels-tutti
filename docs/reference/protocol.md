@@ -103,7 +103,7 @@ ERR codes:
 ### Connections
 
 - **Heartbeat:** the client sends PING every `heartbeat_ms` (default 5000). Either side closes the connection after `3 × heartbeat_ms` with no inbound frame (the broker sends GOODBYE `timeout` first). When a connection closes, the broker removes the process from `procs`, drops its waiters, and keeps its specific-channel group memberships until they expire (so a reconnecting process with the same key keeps its groups).
-- **Backpressure:** each connection's outbound queue is a bounded `mpsc` (default 10 000 frames). When it's full, the broker drops the DELIVER, increments a `dropped_slow_consumer` metric, and logs a rate-limited warning. That's at-most-once and within the spec.
+- **Backpressure:** each connection's outbound queue is a bounded `mpsc` (default 10 000 frames). When it's full, the broker drops the DELIVER, increments a `dropped_slow_consumer` metric, and logs a rate-limited warning. That's at-most-once and within the spec. A RECV result that doesn't fit closes the connection instead, so the client reconnects and retries the RECV; the message goes to the next waiter or the queue.
 - **Shutdown:** on SIGTERM or SIGINT the broker stops accepting, sends GOODBYE `shutdown` to every connection, and waits up to 4 s for them to close.
 - **FLUSH:** clears all queues, groups and waiters (waiters receive ERR `internal` "flushed"). Enabled by default and disableable with `--disable-flush`.
 

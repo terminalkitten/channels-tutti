@@ -8,6 +8,7 @@ use bytes::Bytes;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::mpsc;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tutti_protocol::names::split_specific;
 use tutti_protocol::{decode, deliver_len, encode, encode_deliver, ErrorCode, Frame};
 
@@ -113,6 +114,7 @@ pub struct Conn {
     tx: mpsc::Sender<Bytes>,
     recv_waits: Mutex<HashMap<u32, String>>,
     added: Mutex<HashSet<(String, String)>>,
+    closed: CancellationToken,
 }
 
 impl Conn {
@@ -131,6 +133,16 @@ impl Conn {
     /// Queues an encoded frame, waiting for room. False if the writer is gone.
     pub async fn send(&self, frame: Bytes) -> bool {
         self.tx.send(frame).await.is_ok()
+    }
+
+    /// Asks the connection to close, e.g. when it lost a reply it can only get back by
+    /// reconnecting.
+    pub fn close(&self) {
+        self.closed.cancel();
+    }
+
+    pub fn closed(&self) -> WaitForCancellationFuture<'_> {
+        self.closed.cancelled()
     }
 
     fn waits(&self) -> MutexGuard<'_, HashMap<u32, String>> {
@@ -267,6 +279,7 @@ impl State {
             tx,
             recv_waits: Mutex::new(HashMap::new()),
             added: Mutex::new(HashSet::new()),
+            closed: CancellationToken::new(),
         });
         let mut kept = Kept::new();
         if let Entry::Occupied(grace) = grace {
@@ -356,8 +369,8 @@ impl State {
             if waiter.conn.push(frame) {
                 return Ok(());
             }
-            // A waiter whose outbound queue is full loses its RECV (it hangs until
-            // cancelled); close slow consumers instead if this shows up in practice.
+            // Its RECV would hang unanswered: close it so the client retries.
+            waiter.conn.close();
             self.metrics
                 .dropped_slow_consumer
                 .fetch_add(1, Ordering::Relaxed);
@@ -642,13 +655,16 @@ impl State {
             for w in ch.waiters.drain(..) {
                 if w.conn.waits().remove(&w.req_id).is_some() {
                     let message = "flushed".to_owned();
-                    w.conn.push(|| {
+                    let pushed = w.conn.push(|| {
                         encode(&Frame::Err {
                             req_id: w.req_id,
                             code: ErrorCode::Internal,
                             message,
                         })
                     });
+                    if !pushed {
+                        w.conn.close();
+                    }
                 }
             }
             self.release(ch.items.iter().map(|(_, p)| p.len()).sum());
@@ -909,6 +925,29 @@ mod tests {
             .unwrap();
         assert!(rx.try_recv().is_err());
         assert_eq!(s.metrics.dropped_too_large.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn waiter_with_a_full_queue_is_closed_and_the_message_kept() {
+        let s = state(10);
+        let (a, _rx_a) = conn(&s, "a!");
+        let (b, mut rx_b) = conn(&s, "b!");
+        while a.push(|| Bytes::from_static(b"filler")) {}
+        assert!(s.recv(&a, 1, "q".into()).is_none());
+        assert!(s.recv(&a, 2, "r".into()).is_none());
+        assert!(s.recv(&b, 3, "q".into()).is_none());
+        s.send("q".into(), MIN, &Bytes::from_static(b"x")).unwrap();
+        assert!(a.closed.is_cancelled(), "RECV 1 is lost: a must reconnect");
+        assert!(matches!(
+            decode(&rx_b.try_recv().unwrap()),
+            Ok(Frame::RecvResult { req_id: 3, .. })
+        ));
+
+        let (c, _rx_c) = conn(&s, "c!");
+        assert!(s.recv(&c, 4, "q".into()).is_none());
+        while c.push(|| Bytes::from_static(b"filler")) {}
+        s.flush().unwrap();
+        assert!(c.closed.is_cancelled(), "no room for ERR flushed");
     }
 
     #[test]
