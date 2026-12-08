@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
@@ -142,93 +142,28 @@ impl Server {
         #[cfg(unix)]
         let mut socket_paths = Vec::new();
 
+        let shared = Shared {
+            state: self.state.clone(),
+            opts: self.opts.clone(),
+            token: token.clone(),
+            tasks: tracker.clone(),
+            slots: self.slots.clone(),
+        };
         for listener in self.listeners {
-            let (state, opts, token2, tasks, slots) = (
-                self.state.clone(),
-                self.opts.clone(),
-                token.clone(),
-                tracker.clone(),
-                self.slots.clone(),
-            );
+            let shared = shared.clone();
             match listener {
                 Listener::Tcp(l, tls) => {
-                    tracker.spawn(async move {
-                        loop {
-                            let accepted = tokio::select! {
-                                () = token2.cancelled() => return,
-                                a = l.accept() => a,
-                            };
-                            match accepted {
-                                Ok((stream, peer)) => {
-                                    let Some(permit) = admit(&slots, &state) else {
-                                        continue;
-                                    };
-                                    let _ = stream.set_nodelay(true);
-                                    let (state, opts, token) =
-                                        (state.clone(), opts.clone(), token2.clone());
-                                    let Some(tls) = tls.clone() else {
-                                        tasks.spawn(async move {
-                                            conn::run(stream, None, state, opts, &token).await;
-                                            drop(permit);
-                                        });
-                                        continue;
-                                    };
-                                    tasks.spawn(async move {
-                                        let _permit = permit;
-                                        let handshake = tokio::time::timeout(
-                                            conn::HELLO_TIMEOUT,
-                                            tls.accept(stream),
-                                        );
-                                        match handshake.await {
-                                            Ok(Ok(stream)) => {
-                                                let id = stream.get_ref().1.peer_certificates().map(PeerId::of);
-                                                if id == Some(None) {
-                                                    tracing::info!(%peer, "unreadable client certificate");
-                                                    return;
-                                                }
-                                                conn::run(stream, id.flatten(), state, opts, &token).await;
-                                            }
-                                            Ok(Err(e)) => {
-                                                crate::metrics::inc(&state.metrics.handshake_failures);
-                                                tracing::info!(%peer, error = %e, "TLS handshake failed");
-                                            }
-                                            Err(_) => {
-                                                crate::metrics::inc(&state.metrics.handshake_failures);
-                                                tracing::info!(%peer, "TLS handshake timed out");
-                                            }
-                                        }
-                                    });
-                                }
-                                Err(e) => accept_failed(e).await,
-                            }
-                        }
-                    });
+                    tracker.spawn(accept_loop(l, shared, move |stream, peer, s| {
+                        let _ = stream.set_nodelay(true);
+                        serve_tcp(stream, peer, tls.clone(), s)
+                    }));
                 }
                 #[cfg(unix)]
                 Listener::Unix(l, path) => {
                     socket_paths.push(path);
-                    tracker.spawn(async move {
-                        loop {
-                            let accepted = tokio::select! {
-                                () = token2.cancelled() => return,
-                                a = l.accept() => a,
-                            };
-                            match accepted {
-                                Ok((stream, _)) => {
-                                    let Some(permit) = admit(&slots, &state) else {
-                                        continue;
-                                    };
-                                    let (state, opts, token) =
-                                        (state.clone(), opts.clone(), token2.clone());
-                                    tasks.spawn(async move {
-                                        conn::run(stream, None, state, opts, &token).await;
-                                        drop(permit);
-                                    });
-                                }
-                                Err(e) => accept_failed(e).await,
-                            }
-                        }
-                    });
+                    tracker.spawn(accept_loop(l, shared, |stream, _, s| async move {
+                        conn::run(stream, None, s.state, s.opts, &s.token).await;
+                    }));
                 }
             }
         }
@@ -268,6 +203,96 @@ impl Server {
             if file_id(&file.path).ok() == Some(file.id) {
                 let _ = std::fs::remove_file(&file.path);
             }
+        }
+    }
+}
+
+/// What every connection task gets.
+#[derive(Clone)]
+struct Shared {
+    state: Arc<State>,
+    opts: Arc<ConnOpts>,
+    token: CancellationToken,
+    tasks: TaskTracker,
+    slots: Arc<Semaphore>,
+}
+
+/// A listener: TCP or Unix.
+trait Accept: Send + 'static {
+    type Stream: Send + 'static;
+    type Peer: Send + 'static;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Self::Peer)>> + Send;
+}
+
+impl Accept for TcpListener {
+    type Stream = TcpStream;
+    type Peer = SocketAddr;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(TcpStream, SocketAddr)>> + Send {
+        TcpListener::accept(self)
+    }
+}
+
+#[cfg(unix)]
+impl Accept for UnixListener {
+    type Stream = tokio::net::UnixStream;
+    type Peer = tokio::net::unix::SocketAddr;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Self::Peer)>> + Send {
+        UnixListener::accept(self)
+    }
+}
+
+/// Accepts connections until shutdown, each served by `serve` in its own task while it
+/// holds a connection slot.
+async fn accept_loop<L, F, Fut>(listener: L, shared: Shared, serve: F)
+where
+    L: Accept,
+    F: Fn(L::Stream, L::Peer, Shared) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    loop {
+        let accepted = tokio::select! {
+            () = shared.token.cancelled() => return,
+            a = listener.accept() => a,
+        };
+        match accepted {
+            Ok((stream, peer)) => {
+                let Some(permit) = admit(&shared.slots, &shared.state) else {
+                    continue;
+                };
+                let task = serve(stream, peer, shared.clone());
+                shared.tasks.spawn(async move {
+                    task.await;
+                    drop(permit);
+                });
+            }
+            Err(e) => accept_failed(e).await,
+        }
+    }
+}
+
+async fn serve_tcp(stream: TcpStream, peer: SocketAddr, tls: Option<TlsAcceptor>, s: Shared) {
+    let Some(tls) = tls else {
+        return conn::run(stream, None, s.state, s.opts, &s.token).await;
+    };
+    match tokio::time::timeout(conn::HELLO_TIMEOUT, tls.accept(stream)).await {
+        Ok(Ok(stream)) => {
+            let id = stream.get_ref().1.peer_certificates().map(PeerId::of);
+            if id == Some(None) {
+                tracing::info!(%peer, "unreadable client certificate");
+                return;
+            }
+            conn::run(stream, id.flatten(), s.state, s.opts, &s.token).await;
+        }
+        Ok(Err(e)) => {
+            crate::metrics::inc(&s.state.metrics.handshake_failures);
+            tracing::info!(%peer, error = %e, "TLS handshake failed");
+        }
+        Err(_) => {
+            crate::metrics::inc(&s.state.metrics.handshake_failures);
+            tracing::info!(%peer, "TLS handshake timed out");
         }
     }
 }
