@@ -27,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client reconnects with backoff after the broker restarts or the connection
   drops: waiting receives are re-issued, and groups of its own channels are re-added
   after a broker restart. `stats()` reports `connects`.
-- Cancelling a `receive` never loses a message, even if it had already arrived.
+- Cancelling a `receive` never loses a message, even if it had already arrived or the
+  task was cancelled after the message reached its future.
+- `tutti-broker`: DELIVERs a dead connection never wrote go to the grace buffer.
 - `tutti-broker`: a grace buffer keeps messages for a reconnecting process
   (`--grace-ms`, `--grace-max-bytes`).
 - TLS and mTLS over TCP: `--tls-cert`, `--tls-key` and `--tls-client-ca` on the broker,

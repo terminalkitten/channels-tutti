@@ -15,7 +15,7 @@ use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::mpsc;
 use tutti_protocol::names::split_specific;
-use tutti_protocol::{encode, ErrorCode, Frame};
+use tutti_protocol::{decode, encode, ErrorCode, Frame};
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -480,6 +480,48 @@ impl State {
             .push_back((expires, local_ids, Bytes::copy_from_slice(&payload)));
     }
 
+    /// DELIVERs a dead connection never wrote, oldest first: back into its grace buffer,
+    /// ahead of anything newer. Other frames (replies) die with the connection.
+    pub fn keep_unsent(&self, proc_key: &str, frames: Vec<Bytes>) {
+        let delivers: Vec<_> = frames
+            .iter()
+            .filter_map(|f| match decode(f) {
+                Ok(Frame::Deliver { local_ids, payload }) => Some((local_ids, payload)),
+                _ => None,
+            })
+            .collect();
+        if delivers.is_empty() {
+            return;
+        }
+        let Entry::Occupied(mut grace) = self.grace.entry(proc_key.to_owned()) else {
+            // ponytail: no buffer (grace off, or the process already came back and took
+            // it): hand them to the new connection, behind what it already got.
+            if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
+                for (local_ids, payload) in delivers {
+                    self.push_deliver(&conn, local_ids, payload);
+                }
+            }
+            return;
+        };
+        let grace = grace.get_mut();
+        let until = grace.until;
+        if until <= Instant::now() {
+            return;
+        }
+        for (local_ids, payload) in delivers.into_iter().rev() {
+            // These are the oldest: at the byte cap, they're the ones to drop.
+            if grace.bytes + payload.len() > self.limits.grace_max_bytes
+                || !self.reserve(payload.len())
+            {
+                break;
+            }
+            grace.bytes += payload.len();
+            grace
+                .items
+                .push_front((until, local_ids, Bytes::copy_from_slice(&payload)));
+        }
+    }
+
     fn push_deliver(&self, conn: &Conn, local_ids: Vec<String>, payload: Bytes) {
         let proc_key = conn.proc_key.as_str();
         // ponytail: encodes (copies) the payload once per process; write header and
@@ -645,6 +687,24 @@ mod tests {
         assert_eq!(payloads, ["1", "2", "3"]);
         assert_eq!(got[1].0, ["b"]);
         assert!(s.grace.is_empty(), "the buffer is gone once replayed");
+    }
+
+    #[test]
+    fn unsent_delivers_go_to_the_grace_buffer_first() {
+        let s = state(10);
+        let (c, mut old_rx) = conn(&s, "p!");
+        s.send("x.p!a", MIN, Bytes::from_static(b"1")).unwrap();
+        s.send("x.p!a", MIN, Bytes::from_static(b"2")).unwrap();
+        let mut unsent = vec![];
+        while let Ok(frame) = old_rx.try_recv() {
+            unsent.push(frame);
+        }
+        s.on_disconnect(&c);
+        s.send("x.p!a", MIN, Bytes::from_static(b"3")).unwrap();
+        s.keep_unsent("p!", unsent);
+        let (_c, mut rx) = conn(&s, "p!");
+        let payloads: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(payloads, ["1", "2", "3"]);
     }
 
     #[test]

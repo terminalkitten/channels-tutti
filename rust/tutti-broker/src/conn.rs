@@ -144,27 +144,44 @@ where
             metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
         }
     };
+    // On a write error, hands back what it didn't write and its queue, so undelivered
+    // DELIVERs can go to the grace buffer.
     let mut writer = tokio::spawn(async move {
         let mut rx = rx;
+        let mut batch = Vec::new();
         while let Some(first) = rx.recv().await {
-            count(&first);
-            if sink.feed(first).await.is_err() {
-                return;
-            }
+            batch.push(first);
             while let Ok(more) = rx.try_recv() {
-                count(&more);
-                if sink.feed(more).await.is_err() {
-                    return;
+                batch.push(more);
+            }
+            for frame in &batch {
+                count(frame);
+                if sink.feed(frame.clone()).await.is_err() {
+                    return Some((batch, rx));
                 }
             }
             if sink.flush().await.is_err() {
-                return;
+                return Some((batch, rx));
             }
+            batch.clear();
         }
         let _ = sink.close().await;
+        None
     });
 
-    let reason = read_loop(&mut source, &state, &conn, &opts, &shutdown).await;
+    let proc_key = conn.proc_key.clone();
+    let mut unsent = None;
+    let mut writer_done = false;
+    // A failed write means the peer is gone: end now, without waiting for the reader
+    // to notice, so senders switch to the grace buffer.
+    let reason = tokio::select! {
+        reason = read_loop(&mut source, &state, &conn, &opts, &shutdown) => reason,
+        out = &mut writer => {
+            writer_done = true;
+            unsent = out.ok().flatten();
+            None
+        }
+    };
     if let Some(reason) = reason {
         conn.push(|| goodbye(reason));
     }
@@ -173,8 +190,18 @@ where
     tracing::debug!(?reason, "disconnected");
     // The writer ends once every sender is gone: this one, and any held by in-flight sends.
     drop(conn);
-    if timeout(DRAIN_TIMEOUT, &mut writer).await.is_err() {
-        writer.abort();
+    if !writer_done {
+        match timeout(DRAIN_TIMEOUT, &mut writer).await {
+            Ok(out) => unsent = out.ok().flatten(),
+            Err(_) => writer.abort(),
+        }
+    }
+    if let Some((mut frames, mut rx)) = unsent {
+        rx.close();
+        while let Ok(frame) = rx.try_recv() {
+            frames.push(frame);
+        }
+        state.keep_unsent(&proc_key, frames);
     }
 }
 

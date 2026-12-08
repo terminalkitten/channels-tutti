@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable
 from typing import Any
@@ -88,7 +89,16 @@ class TuttiLayer(BaseChannelLayer):
             assert self.non_local_name(channel).endswith(self._client.proc_key), (  # noqa: S101
                 "Wrong client prefix"
             )
-        return await self._client.receive(self._wire(channel))
+        wire = self._wire(channel)
+        future = self._client.receive(wire)
+        try:
+            return await future
+        except asyncio.CancelledError:
+            # The task was cancelled after the message arrived but before it resumed:
+            # asyncio drops the future's result, so keep the message for the next receive.
+            if future.done() and not future.cancelled() and future.exception() is None:
+                self._client.put_back(wire, future.result())
+            raise
 
     async def new_channel(self, prefix: str = "specific") -> str:
         return await self._client.new_channel(prefix)

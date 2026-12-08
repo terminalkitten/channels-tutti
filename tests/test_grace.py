@@ -21,18 +21,24 @@ async def test_process_away_briefly_loses_no_messages(tutti_layer_factory):
     sent = 0
     for _ in range(5):
         connects = owner.stats()["connects"]
-        owner._client._reconnect(hold=0.4)
-        await asyncio.sleep(0.1)  # the broker has seen the connection close
+        await owner._client._reconnect(hold=0.4)
         for _ in range(20):
             await sender.send(channel, {"type": "m", "i": sent})
             await sender.group_send("room", {"type": "m", "i": sent + 1})
             sent += 2
         await wait_reconnected(owner, connects)
 
-    async def receive_all():
-        return [(await owner.receive(channel))["i"] for _ in range(sent)]
+    got = []
 
-    got = await asyncio.wait_for(receive_all(), 5)
+    async def receive_all():
+        while len(got) < sent:
+            got.append((await owner.receive(channel))["i"])
+
+    try:
+        await asyncio.wait_for(receive_all(), 5)
+    except TimeoutError:
+        missing = sorted(set(range(sent)) - set(got))
+        raise AssertionError(f"{len(got)}/{sent} received, missing {missing}") from None
     assert got == list(range(sent)), "every message, in order"
 
 
@@ -41,8 +47,7 @@ async def test_process_away_too_long_misses_messages(start_broker):
     sender, owner = TuttiLayer(hosts=[broker.host]), TuttiLayer(hosts=[broker.host])
     channel = await owner.new_channel()
     connects = owner.stats()["connects"]
-    owner._client._reconnect(hold=1.5)
-    await asyncio.sleep(0.1)
+    await owner._client._reconnect(hold=1.5)
     await sender.send(channel, {"type": "dropped"})  # grace ends before it's back
     await wait_reconnected(owner, connects)
     await sender.send(channel, {"type": "after"})

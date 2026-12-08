@@ -350,12 +350,24 @@ impl Client {
         future_into_py::<ProcRuntime, _, _>(py, async move { Ok(()) })
     }
 
-    /// Drops this process's connection as a network failure would, and stays away for
-    /// `hold` seconds before reconnecting (tests only).
-    #[pyo3(signature = (hold = 0.0))]
-    fn _reconnect(&self, hold: f64) -> PyResult<()> {
-        self.core().bounce(seconds("hold", hold)?);
+    /// Puts a received message back at the front of its channel, for a task cancelled
+    /// after its `receive` future already held the message.
+    fn put_back(&self, channel: String, message: &Bound<'_, PyAny>) -> PyResult<()> {
+        check_channel(&channel)?;
+        self.core().put_back(&channel, encode_message(message)?);
         Ok(())
+    }
+
+    /// Drops this process's connection as a network failure would, and stays away for
+    /// `hold` seconds before reconnecting (tests only). Resolves once it's dropped.
+    #[pyo3(signature = (hold = 0.0))]
+    fn _reconnect<'py>(&self, py: Python<'py>, hold: f64) -> PyResult<Bound<'py, PyAny>> {
+        let hold = seconds("hold", hold)?;
+        let core = self.core();
+        future_into_py::<ProcRuntime, _, _>(py, async move {
+            core.bounce(hold).await;
+            Ok(())
+        })
     }
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {

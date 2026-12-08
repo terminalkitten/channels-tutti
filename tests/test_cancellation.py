@@ -50,7 +50,13 @@ async def test_cancelling_under_load_loses_nothing(tutti_layer_factory):
             with contextlib.suppress(asyncio.CancelledError):
                 got.append((await task)["i"])  # it may have completed meanwhile
 
-    await asyncio.wait_for(asyncio.gather(send_all(), receive_with_cancels()), 30)
+    try:
+        await asyncio.wait_for(asyncio.gather(send_all(), receive_with_cancels()), 30)
+    except TimeoutError:
+        missing = sorted(set(range(n)) - set(got))
+        raise AssertionError(
+            f"{len(got)} received, missing {missing[:20]}, {receiver.stats()}"
+        ) from None
     assert sorted(got) == list(range(n)), "every message exactly once"
     await settled(receiver)
 

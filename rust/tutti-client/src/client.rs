@@ -186,11 +186,13 @@ impl Client {
     }
 
     /// Drops the connection as a network failure would; it reconnects with the same
-    /// process key. For tests.
-    pub fn bounce(&self, hold: Duration) {
+    /// process key. Returns once the socket is closed. For tests.
+    pub async fn bounce(&self, hold: Duration) {
         let ms = u64::try_from(hold.as_millis()).unwrap_or(u64::MAX);
         self.bounce_hold_ms.store(ms, Ordering::SeqCst);
         self.bounce.notify_one();
+        let mut state = self.state.clone();
+        let _ = state.wait_for(|s| !matches!(s, State::Up)).await;
     }
 
     /// Waits for a connection, for up to `connect_timeout`.
@@ -528,25 +530,28 @@ impl Drop for PendingGuard<'_> {
         let Some(mut rx) = self.rx.take() else {
             return; // the request read its reply
         };
-        let Some((_, pending)) = c.pending.remove(&self.req_id) else {
+        // Mark a RECV cancelled before removing it from `pending`: the reader checks
+        // `cancelled` first, so a result arriving in between lands in `returned`.
+        if let Some(channel) = self.recv_channel {
+            c.cancelled.insert(self.req_id, channel.to_owned());
+        }
+        if c.pending.remove(&self.req_id).is_none() {
             // Completed by the reader, but dropped before reading it: a received
             // message would die in the channel, so put it back.
+            c.cancelled.remove(&self.req_id);
             if let (Ok(Reply::Payload(payload)), Some(channel)) = (rx.try_recv(), self.recv_channel)
             {
                 c.put_back(channel, payload);
             }
             return;
-        };
-        let Some(channel) = pending.recv_channel else {
-            return;
-        };
-        let current = || c.generation.load(Ordering::SeqCst) == self.generation;
-        if !current() {
-            return; // that connection is gone, and its broker-side waiter with it
         }
-        c.cancelled.insert(self.req_id, channel);
-        if !current() {
-            c.cancelled.remove(&self.req_id); // raced a disconnect, which clears `cancelled`
+        if self.recv_channel.is_none() {
+            return;
+        }
+        if c.generation.load(Ordering::SeqCst) != self.generation {
+            // That connection is gone, and its broker-side waiter with it. A disconnect
+            // after this check clears `cancelled` itself.
+            c.cancelled.remove(&self.req_id);
             return;
         }
         let cancel = encode(&Frame::RecvCancel {
