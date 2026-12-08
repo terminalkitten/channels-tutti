@@ -1,3 +1,6 @@
+import asyncio
+import time
+
 import pytest
 from channels.exceptions import ChannelFull
 
@@ -76,6 +79,21 @@ async def test_non_string_map_keys_fail_on_receive_like_msgpack(tutti_layer):
     await tutti_layer.send("worker", {"type": "x", "ints": {1: "one"}})
     with pytest.raises(ValueError, match="strict_map_key"):
         await tutti_layer.receive("worker")
+
+
+async def test_undecodable_queued_message_fails_its_receive_only(tutti_layer_factory):
+    # Already queued for a specific channel: receive takes it without a future.
+    sender, owner = tutti_layer_factory(), tutti_layer_factory()
+    channel = await owner.new_channel()
+    await sender.send(channel, {"type": "x", "ints": {1: "one"}})
+    await sender.send(channel, {"type": "ok"})
+    deadline = time.monotonic() + 2
+    while owner.stats()["delivered"] < 2:
+        assert time.monotonic() < deadline, owner.stats()
+        await asyncio.sleep(0.01)
+    with pytest.raises(ValueError, match="strict_map_key"):
+        await owner.receive(channel)
+    assert await owner.receive(channel) == {"type": "ok"}
 
 
 async def test_non_dict_messages_are_refused(tutti_layer):
