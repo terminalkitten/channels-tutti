@@ -168,7 +168,7 @@ impl Server {
                                         (state.clone(), opts.clone(), token2.clone());
                                     let Some(tls) = tls.clone() else {
                                         tasks.spawn(async move {
-                                            conn::run(stream, None, state, opts, token).await;
+                                            conn::run(stream, None, state, opts, &token).await;
                                             drop(permit);
                                         });
                                         continue;
@@ -186,7 +186,7 @@ impl Server {
                                                     tracing::info!(%peer, "unreadable client certificate");
                                                     return;
                                                 }
-                                                conn::run(stream, id.flatten(), state, opts, token).await;
+                                                conn::run(stream, id.flatten(), state, opts, &token).await;
                                             }
                                             Ok(Err(e)) => {
                                                 crate::metrics::inc(&state.metrics.handshake_failures);
@@ -221,7 +221,7 @@ impl Server {
                                     let (state, opts, token) =
                                         (state.clone(), opts.clone(), token2.clone());
                                     tasks.spawn(async move {
-                                        conn::run(stream, None, state, opts, token).await;
+                                        conn::run(stream, None, state, opts, &token).await;
                                         drop(permit);
                                     });
                                 }

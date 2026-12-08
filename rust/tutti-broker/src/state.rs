@@ -163,6 +163,11 @@ impl Conn {
         }
     }
 
+    /// Queues an encoded frame if there's room.
+    pub fn try_send(&self, frame: Bytes) -> Result<(), mpsc::error::TrySendError<Out>> {
+        self.tx.try_send(frame.into())
+    }
+
     /// Queues an encoded frame, waiting for room. False if the writer is gone.
     pub async fn send(&self, frame: Bytes) -> bool {
         self.tx.send(frame.into()).await.is_ok()

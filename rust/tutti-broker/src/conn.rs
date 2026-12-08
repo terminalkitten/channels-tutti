@@ -1,12 +1,13 @@
+use std::pin::pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncRead, AsyncWrite, ReadHalf};
-use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::time::{timeout, Instant};
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -39,7 +40,52 @@ pub struct ConnOpts {
     pub outbound_capacity: usize,
 }
 
-type Source<S> = FramedRead<ReadHalf<S>, FrameCodec>;
+/// A stream split into halves for the reader and the writer task.
+pub trait Split: Send + 'static {
+    type Read: AsyncRead + Unpin + Send + 'static;
+    type Write: AsyncWrite + Unpin + Send + 'static;
+
+    fn split(self) -> (Self::Read, Self::Write);
+}
+
+impl Split for tokio::net::TcpStream {
+    type Read = tokio::net::tcp::OwnedReadHalf;
+    type Write = tokio::net::tcp::OwnedWriteHalf;
+
+    fn split(self) -> (Self::Read, Self::Write) {
+        self.into_split()
+    }
+}
+
+#[cfg(unix)]
+impl Split for tokio::net::UnixStream {
+    type Read = tokio::net::unix::OwnedReadHalf;
+    type Write = tokio::net::unix::OwnedWriteHalf;
+
+    fn split(self) -> (Self::Read, Self::Write) {
+        self.into_split()
+    }
+}
+
+/// Streams without owned halves, such as TLS: split behind a lock.
+macro_rules! split_with_lock {
+    ($($stream:ty),*) => {$(
+        impl Split for $stream {
+            type Read = tokio::io::ReadHalf<$stream>;
+            type Write = tokio::io::WriteHalf<$stream>;
+
+            fn split(self) -> (Self::Read, Self::Write) {
+                tokio::io::split(self)
+            }
+        }
+    )*};
+}
+
+split_with_lock!(tokio_rustls::server::TlsStream<tokio::net::TcpStream>);
+#[cfg(test)]
+split_with_lock!(tokio::io::DuplexStream);
+
+type Source<R> = FramedRead<R, FrameCodec>;
 
 fn goodbye(reason: &str) -> Bytes {
     encode(&Frame::Goodbye {
@@ -49,35 +95,32 @@ fn goodbye(reason: &str) -> Bytes {
 
 /// Runs one connection, in a `conn` span that gets its `conn_id` and `proc_key` once
 /// the handshake succeeds. `peer` is the client certificate's identity, with mTLS.
-pub async fn run<S>(
+pub async fn run<S: Split>(
     stream: S,
     peer: Option<PeerId>,
     state: Arc<State>,
     opts: Arc<ConnOpts>,
-    shutdown: CancellationToken,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+    shutdown: &CancellationToken,
+) {
     let span = tracing::debug_span!(
         "conn",
         conn_id = tracing::field::Empty,
         proc_key = tracing::field::Empty
     );
-    serve(stream, peer, state, opts, shutdown)
+    // Its own token, so waiting on it doesn't contend with every other connection.
+    serve(stream, peer, state, opts, shutdown.child_token())
         .instrument(span)
         .await;
 }
 
-async fn serve<S>(
+async fn serve<S: Split>(
     stream: S,
     peer: Option<PeerId>,
     state: Arc<State>,
     opts: Arc<ConnOpts>,
     shutdown: CancellationToken,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (read, write) = tokio::io::split(stream);
+) {
+    let (read, write) = stream.split();
     let mut source = FramedRead::new(
         read,
         FrameCodec::new(opts.max_frame_length.min(HELLO_MAX_FRAME_LENGTH) as usize),
@@ -183,7 +226,7 @@ async fn serve<S>(
     // A failed write means the peer is gone: end now, without waiting for the reader
     // to notice, so senders switch to the grace buffer.
     let (reason, done) = tokio::select! {
-        reason = read_loop(&mut source, &state, &conn, &opts, &shutdown) => (reason, None),
+        reason = read_loop(&mut source, &state, &conn, &opts, shutdown) => (reason, None),
         out = &mut writer => (None, Some(out)),
     };
     state.on_disconnect(&conn);
@@ -336,30 +379,36 @@ fn first_unwritten<W>(sink: &FramedWrite<W, FrameCodec>, batch: &[Out], fed: usi
     unwritten
 }
 
-async fn read_loop<S>(
-    source: &mut Source<S>,
+async fn read_loop<R: AsyncRead + Unpin>(
+    source: &mut Source<R>,
     state: &State,
     conn: &Arc<Conn>,
     opts: &ConnOpts,
-    shutdown: &CancellationToken,
-) -> Option<&'static str>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+    shutdown: CancellationToken,
+) -> Option<&'static str> {
     let idle = idle_timeout(opts);
+    let mut shutdown = pin!(shutdown.cancelled_owned());
+    let mut closed = pin!(conn.closed());
+    // One timer, pushed back only when it fires: no timer per frame.
+    let mut idle_timer = pin!(tokio::time::sleep(idle));
+    let mut waiting_since = Instant::now();
     loop {
         let next = tokio::select! {
-            () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
-            () = conn.closed() => return None,
-            next = timeout(idle, source.next()) => next,
+            () = &mut shutdown => return Some(goodbye::SHUTDOWN),
+            () = &mut closed => return None,
+            () = &mut idle_timer => {
+                if waiting_since + idle <= Instant::now() {
+                    return Some(goodbye::TIMEOUT);
+                }
+                idle_timer.as_mut().reset(waiting_since + idle);
+                continue;
+            }
+            next = source.next() => next,
         };
         let body = match next {
-            Err(_) => return Some(goodbye::TIMEOUT),
-            Ok(None) => return None,
-            Ok(Some(Err(e))) => {
-                return matches!(e, CodecError::TooLarge).then_some(goodbye::TOO_LARGE)
-            }
-            Ok(Some(Ok(body))) => body.freeze(),
+            None => return None,
+            Some(Err(e)) => return matches!(e, CodecError::TooLarge).then_some(goodbye::TOO_LARGE),
+            Some(Ok(body)) => body.freeze(),
         };
         let reply = match decode(&body) {
             Ok(frame) => {
@@ -384,17 +433,25 @@ where
         };
         // Waits for outbound room, so a client that stops reading stalls its own reader.
         if let Some(reply) = reply {
-            let sent = tokio::select! {
-                () = shutdown.cancelled() => return Some(goodbye::SHUTDOWN),
-                () = conn.closed() => return None,
-                sent = timeout(idle, conn.send(encode(&reply))) => sent,
+            let frame = match conn.try_send(encode(&reply)) {
+                Ok(()) => None,
+                Err(TrySendError::Full(out)) => Some(out.frame),
+                Err(TrySendError::Closed(_)) => return None,
             };
-            match sent {
-                Ok(true) => {}
-                Ok(false) => return None,
-                Err(_) => return Some(goodbye::TIMEOUT),
+            if let Some(frame) = frame {
+                let sent = tokio::select! {
+                    () = &mut shutdown => return Some(goodbye::SHUTDOWN),
+                    () = &mut closed => return None,
+                    sent = timeout(idle, conn.send(frame)) => sent,
+                };
+                match sent {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(_) => return Some(goodbye::TIMEOUT),
+                }
             }
         }
+        waiting_since = Instant::now();
     }
 }
 
@@ -558,7 +615,8 @@ mod tests {
         buffer: usize,
     ) -> (Peer, tokio::task::JoinHandle<()>) {
         let (ours, theirs) = tokio::io::duplex(buffer);
-        let task = tokio::spawn(run(theirs, None, state.clone(), opts, shutdown.clone()));
+        let (state, shutdown) = (state.clone(), shutdown.clone());
+        let task = tokio::spawn(async move { run(theirs, None, state, opts, &shutdown).await });
         let mut peer = Peer::new(ours, FrameCodec::new(1 << 20));
         async fn next(p: &mut Peer) -> Frame {
             decode(&p.next().await.unwrap().unwrap().freeze()).unwrap()
