@@ -673,6 +673,7 @@ impl Drop for PendingGuard<'_> {
 
 async fn sweeper(client: Weak<Client>) {
     let mut tick = tokio::time::interval(SWEEP_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         match client.upgrade() {
