@@ -37,7 +37,7 @@
     Add <code>?peer=8001</code> to spread clients over both server processes. <a href="/chat/lobby/">Chat</a>
   </p>
   <form id="controls">
-    <label>Clients <input id="clients" type="number" min="1" max="500" value="200"></label>
+    <label>Clients <input id="clients" type="number" min="1" max="250" value="100"></label>
     <label>Rooms <input id="rooms" type="number" min="1" max="1000" value="20"></label>
     <label>Messages per blast <input id="messages" type="number" min="1" max="100000" value="2000"></label>
     <label>Payload
@@ -82,27 +82,53 @@
     const BUCKET_MS = 100, BUCKETS = 100, SETTLE_MS = 2000, RING = 8192;
 
     let clients = [];
+    let connecting = false;
     let roomCount = 0;
     let run = null;
     const counts = new Float64Array(BUCKETS), stamps = new Float64Array(BUCKETS).fill(-1);
     const ringLatency = new Float64Array(RING), ringAt = new Float64Array(RING);
     let ringNext = 0;
 
-    function connect() {
-      for (const c of clients) c.ws.close();
+    function disconnect() {
+      for (const c of clients) c.ws?.close();
+      clients = [];
+    }
+
+    // Browsers open one websocket at a time per host and throttle a queue of pending ones.
+    async function connect() {
+      disconnect();
+      connecting = true;
       $("error").textContent = "";
-      const n = Math.max(1, Math.min(500, +$("clients").value || 1));
+      const n = Math.max(1, Math.min(250, +$("clients").value || 1));
       roomCount = Math.max(1, Math.min(1000, +$("rooms").value || 1));
-      clients = Array.from({ length: n }, (_, i) => {
-        const room = Math.floor(Math.random() * roomCount);
-        const c = { room, state: "connecting", flash: 0 };
-        c.ws = new WebSocket(`${scheme}://${hosts[i % hosts.length]}/ws/demo/r${room}/`);
-        c.ws.onopen = () => { c.state = "open"; updateClients(); };
-        c.ws.onclose = () => { c.state = "closed"; updateClients(); };
-        c.ws.onmessage = (e) => receive(c, JSON.parse(e.data));
-        return c;
-      });
+      clients = Array.from({ length: n }, () => (
+        { room: Math.floor(Math.random() * roomCount), state: "connecting", flash: 0 }
+      ));
+      const mine = clients;
+      const worker = async (h) => {
+        for (let i = h; i < mine.length && clients === mine; i += hosts.length) await open(mine[i], i);
+      };
+      await Promise.all(hosts.map((_, h) => worker(h)));
+      if (clients !== mine) return;
+      connecting = false;
       updateClients();
+    }
+
+    function open(c, i) {
+      return new Promise((settle) => {
+        c.ws = new WebSocket(`${scheme}://${hosts[i % hosts.length]}/ws/demo/r${c.room}/`);
+        c.ws.onopen = () => { c.state = "open"; updateClients(); settle(); };
+        c.ws.onclose = (e) => {
+          if (c.state === "connecting") {
+            $("error").textContent = `A websocket closed before opening (code ${e.code}). ` +
+              "Browsers cap open websockets (Firefox 200, Chrome about 255): close other demo tabs.";
+          }
+          c.state = "closed";
+          updateClients();
+          settle();
+        };
+        c.ws.onmessage = (e) => receive(c, JSON.parse(e.data));
+      });
     }
 
     function updateClients() {
@@ -111,7 +137,7 @@
       $("s-clients").textContent = open;
       $("status").textContent = `${open} open` + (closed ? `, ${closed} closed` : "") +
         ` over ${hosts.join(" + ")}`;
-      $("blast").disabled = open === 0;
+      $("blast").disabled = connecting || open === 0;
     }
 
     function blast() {
@@ -120,6 +146,7 @@
       for (const c of open) members[c.room]++;
       run = { start: Date.now(), last: null, received: 0, members, done: null, expected: null, finished: false,
               histogram: new Uint32Array(10001) };
+      for (const c of open) c.run = run;
       $("error").textContent = "";
       $("blast").disabled = true;
       open[0].ws.send(JSON.stringify({ blast: {
@@ -142,7 +169,7 @@
       if (stamps[i] !== bucket) { stamps[i] = bucket; counts[i] = 0; }
       counts[i]++;
       ringLatency[ringNext] = latency; ringAt[ringNext] = now; ringNext = (ringNext + 1) % RING;
-      if (run && !run.finished) {
+      if (run && !run.finished && client.run === run) {
         run.received++;
         run.last = now;
         run.histogram[Math.min(10000, Math.round(latency))]++;
@@ -278,6 +305,7 @@
     }
 
     $("connect").onclick = connect;
+    addEventListener("pagehide", disconnect);
     $("blast").onclick = () => { peakRate = 0; blast(); };
     requestAnimationFrame(frame);
   </script>
