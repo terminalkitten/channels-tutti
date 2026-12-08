@@ -162,6 +162,10 @@ impl Client {
         format!("{}!", self.token)
     }
 
+    pub fn owns(&self, channel: &str) -> bool {
+        self.local_id(channel).is_some()
+    }
+
     fn local_id<'a>(&self, channel: &'a str) -> Option<&'a str> {
         split_specific(channel)
             .filter(|(key, _)| key.strip_suffix('!') == Some(self.token.as_str()))

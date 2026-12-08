@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use pyo3::exceptions::{PyConnectionError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyType};
 use pyo3_async_runtimes::generic::future_into_py;
 use tutti_protocol::names::{
@@ -93,15 +95,15 @@ impl Landing {
             return Ok(());
         };
         let future = self.future.bind(py);
-        if future.call_method0("done")?.is_truthy()? {
+        if future.call_method0(intern!(py, "done"))?.is_truthy()? {
             if let Ok(payload) = result {
                 self.core.put_back(&self.channel, payload);
             }
             return Ok(());
         }
         match result.map_err(to_py).and_then(|p| convert::decode(py, &p)) {
-            Ok(message) => future.call_method1("set_result", (message,))?,
-            Err(e) => future.call_method1("set_exception", (e.into_value(py),))?,
+            Ok(message) => future.call_method1(intern!(py, "set_result"), (message,))?,
+            Err(e) => future.call_method1(intern!(py, "set_exception"), (e.into_value(py),))?,
         };
         Ok(())
     }
@@ -121,7 +123,10 @@ struct AbortOnCancel(tokio::task::AbortHandle);
 #[pymethods]
 impl AbortOnCancel {
     fn __call__(&self, future: &Bound<'_, PyAny>) -> PyResult<()> {
-        if future.call_method0("cancelled")?.is_truthy()? {
+        if future
+            .call_method0(intern!(future.py(), "cancelled"))?
+            .is_truthy()?
+        {
             self.0.abort();
         }
         Ok(())
@@ -221,6 +226,11 @@ impl Client {
         self.core().proc_key()
     }
 
+    /// True if `channel` is a specific channel of this process.
+    fn owns(&self, channel: &str) -> bool {
+        self.core().owns(channel)
+    }
+
     #[pyo3(signature = (prefix = "specific"))]
     fn new_channel<'py>(&self, py: Python<'py>, prefix: &str) -> PyResult<Bound<'py, PyAny>> {
         let core = self.core();
@@ -252,13 +262,16 @@ impl Client {
     fn receive<'py>(&self, py: Python<'py>, channel: String) -> PyResult<Bound<'py, PyAny>> {
         check_channel(&channel)?;
         let core = self.core();
-        let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
-        let future = event_loop.call_method0("create_future")?;
+        static GET_RUNNING_LOOP: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let event_loop = GET_RUNNING_LOOP
+            .import(py, "asyncio", "get_running_loop")?
+            .call0()?;
+        let future = event_loop.call_method0(intern!(py, "create_future"))?;
         // Already queued: no round trip through the runtime thread.
         if let Some(payload) = core.try_receive_now(&channel) {
             match convert::decode(py, &payload) {
-                Ok(message) => future.call_method1("set_result", (message,))?,
-                Err(e) => future.call_method1("set_exception", (e.into_value(py),))?,
+                Ok(message) => future.call_method1(intern!(py, "set_result"), (message,))?,
+                Err(e) => future.call_method1(intern!(py, "set_exception"), (e.into_value(py),))?,
             };
             return Ok(future);
         }
@@ -272,10 +285,13 @@ impl Client {
                     future: fut,
                     result: Mutex::new(Some(result)),
                 };
-                let _ = ev.call_method1(py, "call_soon_threadsafe", (landing,));
+                let _ = ev.call_method1(py, intern!(py, "call_soon_threadsafe"), (landing,));
             });
         });
-        future.call_method1("add_done_callback", (AbortOnCancel(task.abort_handle()),))?;
+        future.call_method1(
+            intern!(py, "add_done_callback"),
+            (AbortOnCancel(task.abort_handle()),),
+        )?;
         Ok(future)
     }
 
