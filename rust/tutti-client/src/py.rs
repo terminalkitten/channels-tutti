@@ -367,14 +367,8 @@ impl Client {
             .import(py, "asyncio", "get_running_loop")?
             .call0()?;
         let future = event_loop.call_method0(intern!(py, "create_future"))?;
-        // Already queued: no round trip through the runtime thread.
-        if let Some(payload) = core.try_receive_now(&channel) {
-            match convert::decode(py, &payload) {
-                Ok(message) => future.call_method1(intern!(py, "set_result"), (message,))?,
-                Err(e) => future.call_method1(intern!(py, "set_exception"), (e.into_value(py),))?,
-            };
-            return Ok(future);
-        }
+        // No fast path here: callers try `receive_now` first, and `Client::receive`
+        // takes a message queued since then without a round trip to the broker.
         let lander = lander_for(&event_loop);
         let fut = future.clone().unbind();
         let task = runtime::handle().spawn(async move {
