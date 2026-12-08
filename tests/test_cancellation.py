@@ -69,6 +69,29 @@ async def test_cancelled_local_receive_keeps_the_message(tutti_layer):
     assert await asyncio.wait_for(tutti_layer.receive(channel), 2) == {"type": "m"}
 
 
+def test_receive_on_a_closed_loop_puts_the_message_back(tutti_layer_factory):
+    layer, sender = tutti_layer_factory(), tutti_layer_factory()
+    channel = layer._wire("worker")
+    closed = asyncio.new_event_loop()
+
+    async def start_receive():
+        return layer._client.receive(channel)
+
+    future = closed.run_until_complete(start_receive())
+    deadline = time.monotonic() + 5
+    while not layer.stats()["pending"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    closed.close()  # `closed` and `future` stay referenced
+    asyncio.run(sender.send("worker", {"type": "m"}))
+    deadline = time.monotonic() + 5
+    while (message := layer._client.receive_now(channel)) is None:
+        assert time.monotonic() < deadline, "the message is stuck on the closed loop"
+        time.sleep(0.05)
+    assert message == {"type": "m"}
+    assert not future.done()
+
+
 async def test_cancelling_some_receivers_of_a_group_send_loses_nothing(tutti_layer):
     # Cancelling receives around one batched DELIVER must not lose, duplicate or reorder.
     channels = [await tutti_layer.new_channel() for _ in range(300)]

@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use pyo3::exceptions::{PyConnectionError, PyRuntimeError, PyTypeError, PyValueError};
@@ -131,6 +131,8 @@ struct Lander {
 struct LanderQueue {
     landings: Vec<Landing>,
     scheduled: bool,
+    /// When the loop was woken for the batch it hasn't taken yet.
+    woken_at: Option<Instant>,
     closed: bool,
     // None without add_reader (Windows' proactor): a Drain via call_soon_threadsafe.
     #[cfg(unix)]
@@ -175,6 +177,7 @@ impl Lander {
             if std::mem::replace(&mut q.scheduled, true) {
                 return;
             }
+            q.woken_at = Some(Instant::now());
             #[cfg(unix)]
             if let Some(wake) = &q.wake {
                 match (&wake.tx).write(&[0]) {
@@ -206,6 +209,7 @@ impl Lander {
             while matches!((&wake.rx).read(&mut buf), Ok(n) if n > 0) {}
         }
         q.scheduled = false;
+        q.woken_at = None;
         std::mem::take(&mut q.landings)
     }
 
@@ -223,6 +227,8 @@ impl Lander {
         drop(landings);
     }
 }
+
+const LANDER_STALE: Duration = Duration::from_secs(1);
 
 // Keyed by loop address: an entry leaves when its loop is collected, before reuse.
 static LANDERS: Mutex<BTreeMap<usize, Arc<Lander>>> = Mutex::new(BTreeMap::new());
@@ -256,6 +262,40 @@ fn lander_for(event_loop: &Bound<'_, PyAny>) -> PyResult<Arc<Lander>> {
     Ok(lander)
 }
 
+/// A loop closed while still referenced never takes its batch, nor gets collected:
+/// check loops that leave a batch waiting, and put back the results of closed ones.
+async fn sweep_landers() {
+    let mut tick = tokio::time::interval(LANDER_STALE);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let stale: Vec<(usize, Arc<Lander>)> = landers()
+            .iter()
+            .filter(|(_, l)| {
+                l.lock()
+                    .woken_at
+                    .is_some_and(|t| t.elapsed() >= LANDER_STALE)
+            })
+            .map(|(k, l)| (*k, l.clone()))
+            .collect();
+        if stale.is_empty() {
+            continue;
+        }
+        let _ = Python::try_attach(|py| {
+            for (key, lander) in stale {
+                let closed = lander.event_loop.get(py).is_none_or(|l| {
+                    l.call_method0(intern!(py, "is_closed"))
+                        .and_then(|c| c.is_truthy())
+                        .unwrap_or(true)
+                });
+                if closed {
+                    forget_lander(key, &lander);
+                }
+            }
+        });
+    }
+}
+
 fn forget_lander(key: usize, lander: &Arc<Lander>) {
     {
         let mut map = landers();
@@ -278,6 +318,10 @@ fn new_lander(event_loop: &Bound<'_, PyAny>, key: usize) -> PyResult<Arc<Lander>
     let lander = Arc::new(Lander {
         event_loop: loop_ref,
         queue: Mutex::default(),
+    });
+    static SWEEPER: PerProcess<()> = PerProcess::new();
+    SWEEPER.get_or_init(|| {
+        runtime::handle().spawn(sweep_landers());
     });
     #[cfg(unix)]
     {

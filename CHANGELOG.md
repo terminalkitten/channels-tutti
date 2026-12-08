@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A forked child never drops or closes its parent's client, which could hang or crash
   it. Without `pthread_atfork`, forks are detected by process id.
 - A tokio runtime that fails to start raises `RuntimeError` instead of panicking.
+- A message received for an event loop that was closed while still referenced goes
+  back to its channel within about a second, instead of waiting for the loop to be
+  collected.
 
 ## [0.1.0-rc.2] - 2026-12-08
 
