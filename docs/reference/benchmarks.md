@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Tutti 0.1.0-rc.1 against channels_redis 4.3: `RedisChannelLayer` (redis) and
+Tutti 0.1.0-rc.2 (pre-release build) against channels_redis 4.3: `RedisChannelLayer` (redis) and
 `RedisPubSubChannelLayer` (redis-pubsub).
 
 - Apple silicon, 10 CPUs, macOS 26.7, Python 3.13. Redis 7 in Docker on the same machine; the

@@ -8,7 +8,7 @@ protocol on TCP or Unix sockets. It's a drop-in replacement for `channels_redis`
 doesn't change, only `CHANNEL_LAYERS` does.
 
 :::note
-Early development. The first release candidates are on PyPI and crates.io.
+Early development. The first release, 0.1.0-rc.2, is coming up.
 :::
 
 ## Why Tutti

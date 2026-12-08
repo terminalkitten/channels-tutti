@@ -6,7 +6,7 @@ A Rust broker plus a Python client, talking over a small length-prefixed
 msgpack protocol on TCP or Unix sockets. A drop-in replacement for
 `channels_redis`: Django code doesn't change, only `CHANNEL_LAYERS` does.
 
-> Status: early development. Nothing is released yet.
+> Status: early development. The first release, 0.1.0-rc.2, is coming up.
 
 Documentation: <https://terminalkitten.github.io/channels-tutti/>
 
