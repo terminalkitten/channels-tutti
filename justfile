@@ -73,6 +73,10 @@ bench *args:
     cargo bench -p tutti-protocol -p tutti-broker
     uv run python bench/bench_layer.py --broker target/release/tutti-broker {{ args }}
 
+# Write plans/benchmark.html from the saved bench runs (bench/results/*.json)
+bench-report:
+    uv run python bench/report.py plans/benchmark.html
+
 # Start Redis for the reference tests
 redis:
     docker compose -f docker-compose.dev.yml up -d --wait redis
