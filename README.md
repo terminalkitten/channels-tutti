@@ -115,6 +115,10 @@ volumes:
    not per client.
 4. Messages are limited to what msgpack can encode, as with channels_redis' default
    serializer. There's no custom serializer hook.
+5. Delivery is at most once, as with channels_redis. When a process's connection
+   drops, the broker keeps its messages for a short grace period and replays them on
+   reconnect. Messages already written to the dropped socket but never read are lost,
+   not resent, so nothing arrives twice.
 
 ## Develop
 

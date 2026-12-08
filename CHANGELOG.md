@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `tutti-broker`: a DELIVER the socket accepted but the process never read is now lost
+  when the connection drops, not resent. On TCP a write can succeed just after the
+  other side has gone, so a reconnect can lose a few in-flight messages. This is
+  channels_redis's at-most-once behaviour. Before, those messages were resent and
+  could arrive twice.
+
 ### Fixed
+
+- The Python extension's debug build crashed on very deeply nested input instead of
+  raising `ValueError`; `tutti-client` is now built with `opt-level = 1` in the dev
+  profile.
 
 - `tutti-broker`: a grace buffer bigger than `--outbound-capacity` lost everything past
   the outbound queue's capacity on replay.
