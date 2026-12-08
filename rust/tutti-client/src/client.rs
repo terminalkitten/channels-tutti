@@ -237,6 +237,9 @@ impl Client {
     }
 
     async fn wait_up(&self) -> Result<()> {
+        if matches!(*self.state.borrow(), State::Up) {
+            return Ok(());
+        }
         let mut state = self.state.clone();
         let wait = async move {
             state
