@@ -3,14 +3,14 @@ members = ["rust/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition = "2021"
 rust-version = "1.99"
 license = "BSD-3-Clause"
 repository = "https://github.com/terminalkitten/channels-tutti"
 
 [workspace.dependencies]
-tutti-protocol = { path = "rust/tutti-protocol", version = "0.1.0" }
+tutti-protocol = { path = "rust/tutti-protocol", version = "=0.1.0-rc.1" }
 bytes = "1.12"
 criterion = "0.8"
 clap = { version = "4.6", features = ["derive", "env"] }
