@@ -87,9 +87,11 @@ CPU is the broker's (or Redis's) CPU time per delivery.
 | redis-pubsub | 10,000 | 16 | 1,223,150 | 0.15 | 0 |
 
 - Tutti is 1.6× to 10× faster than channels_redis.
-- redis-pubsub is faster than Tutti at 10,000 members. It decodes each message once and
-  puts the same `dict` object in every member's queue, so members share it. Tutti, like
-  channels_redis, gives every member its own copy, which costs a decode per receive.
+- redis-pubsub is faster than Tutti at 10,000 members. Both decode once per receive, so
+  every member gets its own copy. The difference is the wake-up: redis-pubsub puts the
+  raw message in each member's `asyncio.Queue` on the event-loop thread, while Tutti
+  wakes each waiting member from its Rust thread, with a GIL handoff and a
+  `call_soon_threadsafe` per member.
 - redis-pubsub is at most once: in an earlier run, one process missed messages and the
   bench waited for them, so members now give up after 10 s and count `Lost`.
 - The broker's CPU time comes from `ps`, which counts in 10 ms steps. With 10,000
