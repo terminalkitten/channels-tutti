@@ -1,57 +1,107 @@
+import datetime
+import ipaddress
 import socket
-import subprocess
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from channels_tutti import TuttiLayer
 
-# Spelled out for LibreSSL (macOS), which defaults to explicit EC params and SHA-1.
-EC = (
-    *("-newkey", "ec"),
-    *("-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve"),
-)
+# Built in Python, not with the openssl CLI: OpenSSL 1.1 on macOS runners
+# duplicates basicConstraints (config + -addext), which rustls rejects.
+Issuer = tuple[x509.Name, ec.EllipticCurvePrivateKey]
 
 
-def openssl(*args: str, cwd: Path) -> None:
-    subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)  # noqa: S603, S607
-
-
-def make_ca(d: Path, name: str) -> None:
-    openssl(
-        *("req", "-x509", *EC, "-sha256", "-nodes"),
-        *("-keyout", f"{name}.key", "-out", f"{name}.pem", "-days", "2"),
-        *("-subj", f"/CN={name}"),
-        *("-addext", "basicConstraints=critical,CA:TRUE"),
-        *("-addext", "keyUsage=critical,keyCertSign"),
-        cwd=d,
+def key_usage(*, sign: bool = False, ca: bool = False) -> x509.KeyUsage:
+    return x509.KeyUsage(
+        digital_signature=sign,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=ca,
+        crl_sign=ca,
+        encipher_only=False,
+        decipher_only=False,
     )
 
 
-def make_leaf(d: Path, name: str, ca: str, ext: str) -> None:
-    (d / f"{name}.ext").write_text(ext)
-    openssl(
-        *("req", *EC, "-sha256", "-nodes"),
-        *("-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}"),
-        cwd=d,
+def write_cert(
+    d: Path, name: str, issuer: Issuer | None, extensions: list[tuple[x509.ExtensionType, bool]]
+) -> Issuer:
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    issuer_name, issuer_key = issuer or (subject, key)
+    now = datetime.datetime.now(datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=2))
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
     )
-    openssl(
-        *("x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.pem", "-CAkey", f"{ca}.key"),
-        *("-CAcreateserial", "-sha256", "-out", f"{name}.pem", "-days", "2"),
-        *("-extfile", f"{name}.ext"),
-        cwd=d,
+    if issuer is not None:
+        aki = x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key())
+        builder = builder.add_extension(aki, critical=False)
+    for ext, critical in extensions:
+        builder = builder.add_extension(ext, critical=critical)
+    cert = builder.sign(issuer_key, hashes.SHA256())
+    (d / f"{name}.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (d / f"{name}.key").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return subject, key
+
+
+def make_ca(d: Path, name: str) -> Issuer:
+    return write_cert(
+        d,
+        name,
+        None,
+        [(x509.BasicConstraints(ca=True, path_length=None), True), (key_usage(ca=True), True)],
+    )
+
+
+def make_leaf(d: Path, name: str, ca: Issuer, *extra: x509.ExtensionType) -> None:
+    write_cert(
+        d,
+        name,
+        ca,
+        [
+            (x509.BasicConstraints(ca=False, path_length=None), True),
+            (key_usage(sign=True), True),
+            *((ext, False) for ext in extra),
+        ],
     )
 
 
 @pytest.fixture(scope="module")
 def certs(tmp_path_factory) -> Path:
     d = tmp_path_factory.mktemp("certs")
-    make_ca(d, "ca")
-    make_ca(d, "rogue")
-    server_ext = "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
-    make_leaf(d, "server", "ca", server_ext)
-    make_leaf(d, "client", "ca", "extendedKeyUsage=clientAuth\n")
-    make_leaf(d, "intruder", "rogue", "extendedKeyUsage=clientAuth\n")
+    ca, rogue = make_ca(d, "ca"), make_ca(d, "rogue")
+    client_auth = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH])
+    make_leaf(
+        d,
+        "server",
+        ca,
+        x509.SubjectAlternativeName(
+            [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+        ),
+        x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+    )
+    make_leaf(d, "client", ca, client_auth)
+    make_leaf(d, "intruder", rogue, client_auth)
     return d
 
 
