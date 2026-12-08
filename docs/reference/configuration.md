@@ -49,6 +49,13 @@ The broker enforces `group_expiry` and `channel_capacity`: set `--group-expiry` 
 on the broker instead.
 :::
 
+## Message limits
+
+- Messages nest at most 256 levels deep (msgpack allows 1024). Deeper messages raise
+  `ValueError`.
+- Channel and group names are at most 255 characters, prefix included.
+- An encoded message must fit in the broker's `--max-frame-length`.
+
 ## Broker flags
 
 Every flag also reads an environment variable, shown in brackets.

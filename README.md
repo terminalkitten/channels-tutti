@@ -160,7 +160,8 @@ volumes:
 3. `group_expiry`, `capacity` and `channel_capacity` are configured on the broker,
    not per client.
 4. Messages are limited to what msgpack can encode, as with channels_redis' default
-   serializer. There's no custom serializer hook.
+   serializer. There's no custom serializer hook. Messages nest at most 256 levels
+   deep (msgpack allows 1024); deeper raises `ValueError`.
 5. Delivery is at most once, as with channels_redis. When a process's connection
    drops, the broker keeps its messages for a short grace period and replays them on
    reconnect. Messages already written to the dropped socket but never read are lost,
