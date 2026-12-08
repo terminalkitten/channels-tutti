@@ -52,3 +52,26 @@ pub fn acceptor(cert: &Path, key: &Path, client_ca: Option<&Path>) -> io::Result
         .map_err(|e| bad(cert, e))?;
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
+
+/// Who a client certificate identifies: its issuer and subject names. A certificate
+/// re-issued to the same name, with a new key, keeps the identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerId(Arc<[u8]>);
+
+impl PeerId {
+    /// From the raw DER issuer and subject names.
+    pub(crate) fn from_names(issuer: &[u8], subject: &[u8]) -> Self {
+        let len = u32::try_from(issuer.len()).unwrap_or(u32::MAX);
+        let mut id = Vec::with_capacity(4 + issuer.len() + subject.len());
+        id.extend_from_slice(&len.to_be_bytes());
+        id.extend_from_slice(issuer);
+        id.extend_from_slice(subject);
+        Self(id.into())
+    }
+
+    /// The identity of a verified peer's certificate chain, if its leaf parses.
+    pub(crate) fn of(chain: &[CertificateDer<'_>]) -> Option<Self> {
+        let cert = webpki::EndEntityCert::try_from(chain.first()?).ok()?;
+        Some(Self::from_names(cert.issuer(), cert.subject()))
+    }
+}

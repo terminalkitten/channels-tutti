@@ -40,7 +40,7 @@ broker → WELCOME   [0x81, server_id:str, max_frame_length:u32, heartbeat_ms:u3
 ```
 :::
 
-- The broker rejects HELLO if: the version is unsupported (`version`), `auth` isn't empty (`unauthorized`), `proc_key` is invalid (it must match `^[a-zA-Z0-9_-]{1,90}!$`, with no dots, giving `bad_proc_key`), or the `proc_key` is already connected (`proc_key_in_use`; the client generates a new key and retries).
+- The broker rejects HELLO if: the version is unsupported (`version`), `auth` isn't empty (`unauthorized`), `proc_key` is invalid (it must match `^[a-zA-Z0-9_-]{1,90}!$`, with no dots, giving `bad_proc_key`), or the `proc_key` is already connected or, with mTLS, in its grace window after a connection with another client identity (`proc_key_in_use`; the client generates a new key and retries).
 - The client must send HELLO within 5 s of CHALLENGE, or the broker sends GOODBYE `timeout` and closes. Any other first frame gets GOODBYE `bad_frame`. Until HELLO is accepted the broker reads frames of at most 4 KiB; a larger one gets GOODBYE `too_large`.
 - A connection's `proc_key` is fixed for its lifetime. A client SEND/GROUP_ADD naming a specific channel with a *different* process key is allowed (sending to other processes is normal). Receiving on another process's specific channel isn't possible, because specific channels are only delivered by DELIVER.
 

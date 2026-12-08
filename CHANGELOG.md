@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (default 10 000), and `--max-ttl` caps message expiry (default one day).
 - `tutti-broker`: `--max-connections` caps open connections (default 10 000). Frames before
   HELLO are limited to 4 KiB.
+- `tutti-broker`: with `--tls-client-ca`, a process key is bound to the client certificate's
+  issuer and subject names: during its grace window another certificate gets GOODBYE
+  `proc_key_in_use`, so it can't take over the buffered messages.
 
 ### Changed
 

@@ -16,7 +16,7 @@ fn fan_out(c: &mut Criterion) {
         let mut conns = Vec::new();
         for p in 0..procs {
             let (tx, rx) = mpsc::channel(1 << 16);
-            let (conn, _) = state.register(format!("p{p}!"), tx).unwrap();
+            let (conn, _) = state.register(format!("p{p}!"), None, tx).unwrap();
             outboxes.push(rx);
             conns.push(conn);
         }

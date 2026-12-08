@@ -12,6 +12,8 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tutti_protocol::names::split_specific;
 use tutti_protocol::{decode, deliver_len, encode, encode_deliver, ErrorCode, Frame};
 
+use crate::tls::PeerId;
+
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub default_capacity: usize,
@@ -134,6 +136,8 @@ impl From<Bytes> for Out {
 pub struct Conn {
     pub id: u64,
     pub proc_key: String,
+    /// The client certificate's identity, with mTLS.
+    peer: Option<PeerId>,
     tx: mpsc::Sender<Out>,
     recv_waits: Mutex<HashMap<u32, String>>,
     closed: CancellationToken,
@@ -284,6 +288,8 @@ pub type Kept = Vec<(Instant, Vec<String>, Bytes)>;
 
 struct Grace {
     until: Instant,
+    /// Who held the key: only they may take the buffer back.
+    peer: Option<PeerId>,
     items: VecDeque<(Instant, Vec<String>, Bytes)>,
     /// Payload bytes, for `grace_max_bytes`.
     bytes: usize,
@@ -319,24 +325,34 @@ impl State {
         }
     }
 
-    /// Registers a process. `None` if its key is already connected. Also returns the
-    /// DELIVERs kept for it while it was away, oldest first: the connection writes them
-    /// ahead of anything sent from now on.
-    pub fn register(&self, proc_key: String, tx: mpsc::Sender<Out>) -> Option<(Arc<Conn>, Kept)> {
+    /// Registers a process. `None` if its key is already connected, or is in its grace
+    /// window after a connection with another `peer`. Also returns the DELIVERs kept for
+    /// it while it was away, oldest first: the connection writes them ahead of anything
+    /// sent from now on.
+    pub fn register(
+        &self,
+        proc_key: String,
+        peer: Option<PeerId>,
+        tx: mpsc::Sender<Out>,
+    ) -> Option<(Arc<Conn>, Kept)> {
         let (grace, procs) = self.procs.lock(&self.grace, proc_key);
         let Entry::Vacant(slot) = procs else {
             return None;
         };
+        let now = Instant::now();
+        if matches!(&grace, Entry::Occupied(g) if g.get().until > now && g.get().peer != peer) {
+            return None;
+        }
         let conn = Arc::new(Conn {
             id: self.next_conn_id.fetch_add(1, Ordering::Relaxed),
             proc_key: slot.key().clone(),
+            peer,
             tx,
             recv_waits: Mutex::new(HashMap::new()),
             closed: CancellationToken::new(),
         });
         let mut kept = Kept::new();
         if let Entry::Occupied(grace) = grace {
-            let now = Instant::now();
             let grace = grace.remove();
             self.release(grace.charged);
             let total = grace.items.len();
@@ -371,6 +387,7 @@ impl State {
         if removed && !self.limits.grace.is_zero() {
             grace.or_insert(Grace {
                 until: Instant::now() + self.limits.grace,
+                peer: conn.peer.clone(),
                 items: VecDeque::new(),
                 bytes: 0,
                 charged: 0,
@@ -863,7 +880,7 @@ mod tests {
 
     fn conn(s: &State, key: &str) -> (Arc<Conn>, mpsc::Receiver<Out>) {
         let (tx, rx) = mpsc::channel(8);
-        let (c, kept) = s.register(key.into(), tx).unwrap();
+        let (c, kept) = s.register(key.into(), None, tx).unwrap();
         for out in s.encode_kept(&kept) {
             assert!(c.push(|| out.frame));
         }
@@ -922,6 +939,70 @@ mod tests {
         assert!(s.grace.is_empty(), "the buffer is gone once replayed");
     }
 
+    fn register_as(s: &State, key: &str, peer: &PeerId) -> Option<Arc<Conn>> {
+        let (tx, _rx) = mpsc::channel(8);
+        s.register(key.into(), Some(peer.clone()), tx)
+            .map(|(c, _)| c)
+    }
+
+    #[test]
+    fn grace_window_refuses_another_peer() {
+        let s = state(10);
+        let (alice, mallory) = (
+            PeerId::from_names(b"ca", b"alice"),
+            PeerId::from_names(b"ca", b"mallory"),
+        );
+        let c = register_as(&s, "p!", &alice).unwrap();
+        s.on_disconnect(&c);
+        assert!(register_as(&s, "p!", &mallory).is_none());
+    }
+
+    #[test]
+    fn grace_window_admits_the_same_peer() {
+        let s = state(10);
+        let alice = PeerId::from_names(b"ca", b"alice");
+        let c = register_as(&s, "p!", &alice).unwrap();
+        s.on_disconnect(&c);
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"1"))
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(8);
+        let (_c, kept) = s.register("p!".into(), Some(alice), tx).unwrap();
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn refused_peer_leaves_the_grace_buffer() {
+        let s = state(10);
+        let (alice, mallory) = (
+            PeerId::from_names(b"ca", b"alice"),
+            PeerId::from_names(b"ca", b"mallory"),
+        );
+        let c = register_as(&s, "p!", &alice).unwrap();
+        s.on_disconnect(&c);
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"1"))
+            .unwrap();
+        assert!(register_as(&s, "p!", &mallory).is_none());
+        let (tx, _rx) = mpsc::channel(8);
+        let (_c, kept) = s.register("p!".into(), Some(alice), tx).unwrap();
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn expired_grace_admits_another_peer() {
+        let s = State::new(Limits {
+            grace: Duration::from_millis(1),
+            ..Limits::default()
+        });
+        let (alice, mallory) = (
+            PeerId::from_names(b"ca", b"alice"),
+            PeerId::from_names(b"ca", b"mallory"),
+        );
+        let c = register_as(&s, "p!", &alice).unwrap();
+        s.on_disconnect(&c);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(register_as(&s, "p!", &mallory).is_some());
+    }
+
     #[test]
     fn grace_buffer_larger_than_outbound_queue_is_kept_whole() {
         let s = state(10);
@@ -932,7 +1013,7 @@ mod tests {
                 .unwrap();
         }
         let (tx, mut rx) = mpsc::channel(8);
-        let (_c, kept) = s.register("p!".into(), tx).unwrap();
+        let (_c, kept) = s.register("p!".into(), None, tx).unwrap();
         s.send("x.p!a".into(), MIN, &Bytes::from_static(b"after"))
             .unwrap();
         let want: Vec<_> = (0..1000u32).map(|i| Bytes::from(i.to_string())).collect();

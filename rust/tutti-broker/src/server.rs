@@ -16,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::config::Config;
 use crate::conn::{self, ConnOpts};
 use crate::state::{Limits, State};
+use crate::tls::PeerId;
 
 // Longer than a connection takes to drain its queue and say GOODBYE.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(4);
@@ -163,7 +164,7 @@ impl Server {
                                         (state.clone(), opts.clone(), token2.clone());
                                     let Some(tls) = tls.clone() else {
                                         tasks.spawn(async move {
-                                            conn::run(stream, state, opts, token).await;
+                                            conn::run(stream, None, state, opts, token).await;
                                             drop(permit);
                                         });
                                         continue;
@@ -176,7 +177,12 @@ impl Server {
                                         );
                                         match handshake.await {
                                             Ok(Ok(stream)) => {
-                                                conn::run(stream, state, opts, token).await;
+                                                let id = stream.get_ref().1.peer_certificates().map(PeerId::of);
+                                                if id == Some(None) {
+                                                    tracing::info!(%peer, "unreadable client certificate");
+                                                    return;
+                                                }
+                                                conn::run(stream, id.flatten(), state, opts, token).await;
                                             }
                                             Ok(Err(e)) => {
                                                 crate::metrics::inc(&state.metrics.handshake_failures);
@@ -211,7 +217,7 @@ impl Server {
                                     let (state, opts, token) =
                                         (state.clone(), opts.clone(), token2.clone());
                                     tasks.spawn(async move {
-                                        conn::run(stream, state, opts, token).await;
+                                        conn::run(stream, None, state, opts, token).await;
                                         drop(permit);
                                     });
                                 }

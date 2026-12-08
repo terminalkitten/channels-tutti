@@ -67,6 +67,15 @@ CHANNEL_LAYERS = {
 - Client certificates need `clientAuth`.
 - Without `--tls-client-ca`, any client can connect, and TLS only encrypts the traffic.
 
+With `--tls-client-ca`, a process key belongs to the client certificate that connected
+with it: while that process is connected, and during its reconnect grace window
+(`--grace-ms`), a HELLO with the same key from another certificate gets GOODBYE
+`proc_key_in_use`. So one client can't take over another's buffered messages. A
+certificate is identified by its issuer and subject names, so a certificate re-issued to
+the same name (a new key, a later expiry) keeps its process keys. Give each app its own
+subject name if they must not share keys. Unix socket clients have no identity: on a broker
+listening on both, neither can take over a key the other holds.
+
 :::caution
 The broker logs a warning when it listens on a non-loopback TCP address without TLS. Never do
 that outside a trusted network.

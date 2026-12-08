@@ -21,6 +21,7 @@ use tutti_protocol::{
 
 use crate::metrics;
 use crate::state::{Conn, Out, State};
+use crate::tls::PeerId;
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest frame read before HELLO is accepted: HELLO is well under it.
@@ -50,9 +51,14 @@ fn goodbye(reason: &str) -> Bytes {
 }
 
 /// Runs one connection, in a `conn` span that gets its `conn_id` and `proc_key` once
-/// the handshake succeeds.
-pub async fn run<S>(stream: S, state: Arc<State>, opts: Arc<ConnOpts>, shutdown: CancellationToken)
-where
+/// the handshake succeeds. `peer` is the client certificate's identity, with mTLS.
+pub async fn run<S>(
+    stream: S,
+    peer: Option<PeerId>,
+    state: Arc<State>,
+    opts: Arc<ConnOpts>,
+    shutdown: CancellationToken,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let span = tracing::debug_span!(
@@ -60,11 +66,18 @@ where
         conn_id = tracing::field::Empty,
         proc_key = tracing::field::Empty
     );
-    serve(stream, state, opts, shutdown).instrument(span).await;
+    serve(stream, peer, state, opts, shutdown)
+        .instrument(span)
+        .await;
 }
 
-async fn serve<S>(stream: S, state: Arc<State>, opts: Arc<ConnOpts>, shutdown: CancellationToken)
-where
+async fn serve<S>(
+    stream: S,
+    peer: Option<PeerId>,
+    state: Arc<State>,
+    opts: Arc<ConnOpts>,
+    shutdown: CancellationToken,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (read, write) = tokio::io::split(stream);
@@ -133,7 +146,7 @@ where
         return;
     }
     let (tx, rx) = mpsc::channel(opts.outbound_capacity);
-    let Some((conn, kept)) = state.register(proc_key, tx) else {
+    let Some((conn, kept)) = state.register(proc_key, peer, tx) else {
         let _ = sink.send(goodbye(goodbye::PROC_KEY_IN_USE)).await;
         return;
     };
@@ -550,7 +563,7 @@ mod tests {
         buffer: usize,
     ) -> (Peer, tokio::task::JoinHandle<()>) {
         let (ours, theirs) = tokio::io::duplex(buffer);
-        let task = tokio::spawn(run(theirs, state.clone(), opts, shutdown.clone()));
+        let task = tokio::spawn(run(theirs, None, state.clone(), opts, shutdown.clone()));
         let mut peer = Peer::new(ours, codec(1 << 20));
         async fn next(p: &mut Peer) -> Frame {
             decode(&p.next().await.unwrap().unwrap().freeze()).unwrap()
@@ -658,7 +671,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let (tx, _rx) = mpsc::channel(1);
-        let (_conn, kept) = state.register("p!".into(), tx).unwrap();
+        let (_conn, kept) = state.register("p!".into(), None, tx).unwrap();
         assert!(kept.len() > 90, "{}", kept.len());
         assert_eq!(kept.last().unwrap().2, "99");
     }
