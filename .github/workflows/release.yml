@@ -42,36 +42,54 @@ jobs:
       - run: uv sync --locked
       - run: just check
 
+  # One job per runner: each builds both packages, for two targets where the runner has two.
   wheels:
     needs: verify
-    name: wheels (${{ matrix.package }}, ${{ matrix.platform.target }}, ${{ matrix.platform.manylinux || matrix.platform.os }})
-    runs-on: ${{ matrix.platform.os }}
+    name: wheels (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        package: [layer, broker]
-        # A list, not `include`: include entries with the same keys overwrite each other.
-        platform:
-          - { os: ubuntu-latest, target: x86_64, manylinux: auto }
-          - { os: ubuntu-latest, target: aarch64, manylinux: auto }
-          - { os: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2 }
-          - { os: ubuntu-latest, target: aarch64, manylinux: musllinux_1_2 }
-          - { os: macos-latest, target: x86_64 }
-          - { os: macos-latest, target: aarch64 }
-          - { os: windows-latest, target: x64 }
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto, target2: x86_64, manylinux2: musllinux_1_2 }
+          - { name: linux-aarch64, os: ubuntu-latest, target: aarch64, manylinux: auto, target2: aarch64, manylinux2: musllinux_1_2 }
+          - { name: macos, os: macos-latest, target: x86_64, target2: aarch64 }
+          - { name: windows, os: windows-latest, target: x64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      - name: layer (${{ matrix.target }})
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          target: ${{ matrix.platform.target }}
-          manylinux: ${{ matrix.platform.manylinux }}
-          working-directory: ${{ matrix.package == 'broker' && 'rust/tutti-broker' || '.' }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out ${{ github.workspace }}/dist
+      - name: broker (${{ matrix.target }})
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: rust/tutti-broker
+          args: --release --out ${{ github.workspace }}/dist
+      - name: layer (${{ matrix.target2 }})
+        if: matrix.target2
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target2 }}
+          manylinux: ${{ matrix.manylinux2 }}
+          args: --release --out ${{ github.workspace }}/dist
+      - name: broker (${{ matrix.target2 }})
+        if: matrix.target2
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target2 }}
+          manylinux: ${{ matrix.manylinux2 }}
+          working-directory: rust/tutti-broker
           args: --release --out ${{ github.workspace }}/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheels-${{ matrix.package }}-${{ matrix.platform.os }}-${{ matrix.platform.target }}-${{ matrix.platform.manylinux || 'native' }}
+          name: wheels-${{ matrix.name }}
           path: dist/
 
   sdist:
@@ -97,34 +115,38 @@ jobs:
 
   broker-binaries:
     needs: verify
+    name: broker-binaries (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
+          - { os: macos-latest, targets: x86_64-apple-darwin aarch64-apple-darwin }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked -p tutti-broker --target ${{ matrix.target }}
-      - name: Package
+      - name: Build and package
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
-          name="tutti-broker-${TAG#v}-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/tutti-broker" README.md LICENSE "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
-          rm -r "dist/$name"
+          for target in $TARGETS; do
+            rustup target add "$target"
+            cargo build --release --locked -p tutti-broker --target "$target"
+            name="tutti-broker-${TAG#v}-$target"
+            mkdir -p "dist/$name"
+            cp "target/$target/release/tutti-broker" README.md LICENSE "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+            rm -r "dist/$name"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: binaries-${{ matrix.target }}
+          name: binaries-${{ matrix.os }}
           path: dist/
 
   docker:
