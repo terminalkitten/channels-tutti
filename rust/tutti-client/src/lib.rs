@@ -4,6 +4,7 @@ pub mod client;
 mod convert;
 mod py;
 pub mod runtime;
+mod tls;
 
 use pyo3::prelude::*;
 

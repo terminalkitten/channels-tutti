@@ -1,0 +1,93 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately through GitHub's
+[private vulnerability reporting](https://github.com/terminalkitten/channels-tutti/security/advisories/new),
+not in a public issue.
+
+## What protects the broker
+
+The broker trusts every client that can complete a connection. Who can connect is
+decided by the transport:
+
+- **Unix socket** (the default, `unix:///run/tutti.sock`): file permissions. The socket
+  is created with mode `0600` (`--unix-mode`), so only the broker's user can connect.
+- **TCP with mTLS**: only clients presenting a certificate signed by the CA given in
+  `--tls-client-ca`.
+
+There is no shared-secret authentication (ADR-016). Plain TCP has no protection at all:
+anyone who can reach the port can read and send every message.
+
+## Deployment recipes
+
+### One host
+
+Run the broker and the app on the same host and connect over a Unix socket:
+
+```sh
+tutti-broker --listen unix:///run/tutti/tutti.sock
+```
+
+- Run the broker and the app as the same user (mode `0600`), or put them in a shared
+  group and use `--unix-mode 0660`.
+- Put the socket in a directory only those users can enter: there is a short window
+  between creating the socket and setting its mode.
+
+### Several hosts
+
+Use TCP on a private interface, with mTLS certificates from your own CA:
+
+```sh
+tutti-broker --listen tcp://10.0.0.5:7100 \
+  --tls-cert /etc/tutti/broker.pem --tls-key /etc/tutti/broker.key \
+  --tls-client-ca /etc/tutti/ca.pem
+```
+
+```python
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_tutti.TuttiLayer",
+        "CONFIG": {
+            "hosts": ["tcp://10.0.0.5:7100"],
+            "tls": {
+                "ca": "/etc/tutti/ca.pem",  # trusts the broker's certificate
+                "cert": "/etc/tutti/app.pem",  # this app's client certificate
+                "key": "/etc/tutti/app.key",
+                "server_name": "tutti.internal",  # if the certificate isn't for the address
+            },
+        },
+    }
+}
+```
+
+- The broker's certificate needs the `serverAuth` extended key usage and a subject
+  alternative name matching `server_name`, or the host in `hosts`.
+- Client certificates need `clientAuth`.
+- Without `--tls-client-ca`, any client can connect, and TLS only encrypts the traffic.
+- The broker logs a warning when it listens on a non-loopback TCP address without TLS.
+  Never do that outside a trusted network.
+
+## Resource limits
+
+A connected client is trusted with these limits, all configurable (`tutti-broker --help`):
+
+| Flag | Default | What happens at the limit |
+|---|---|---|
+| `--max-frame-length` | 1 MiB | The connection is closed (GOODBYE `too_large`) |
+| `--default-capacity`, `--capacity` | 100 per channel | SEND fails with `ChannelFull` |
+| `--max-queued-bytes` | 512 MiB in all | SEND fails with `limit_exceeded` |
+| `--max-members-per-group` | 100,000 | GROUP_ADD fails with `limit_exceeded` |
+| `--max-groups-per-conn` | 100,000 memberships | GROUP_ADD fails with `limit_exceeded` |
+| `--outbound-capacity` | 10,000 frames per connection | DELIVERs to a slow consumer are dropped |
+| `--grace-ms`, `--grace-max-bytes` | 5 s, 16 MiB per process | Oldest buffered messages are dropped |
+| `--heartbeat-ms` | 5 s | Silent connections are closed after 3 intervals |
+| HELLO and TLS handshake timeout | 5 s | The connection is closed |
+
+## What isn't protected
+
+- Messages are not encrypted inside the broker, and a client can read any normal
+  channel and join any group. Isolate projects with separate brokers, not prefixes.
+- Nothing is written to disk: a broker restart loses queued messages.
+- The decoder is fuzzed nightly (`fuzz/`), and dependencies are checked with
+  `cargo deny` and `cargo audit` in CI.

@@ -39,6 +39,44 @@ pub struct Config {
     #[arg(long, env = "TUTTI_GROUP_EXPIRY", default_value_t = 86400)]
     pub group_expiry: u64,
 
+    /// How long messages for a disconnected process are kept for it to reconnect, in
+    /// milliseconds (0 turns the grace buffer off).
+    #[arg(long, env = "TUTTI_GRACE_MS", default_value_t = 5000)]
+    pub grace_ms: u64,
+
+    /// Most payload bytes kept per disconnected process; the oldest go first.
+    #[arg(long, env = "TUTTI_GRACE_MAX_BYTES", default_value_t = 16 << 20)]
+    pub grace_max_bytes: usize,
+
+    /// Outbound queue per connection, in frames; DELIVERs to a full one are dropped.
+    #[arg(long, env = "TUTTI_OUTBOUND_CAPACITY", default_value_t = 10_000)]
+    pub outbound_capacity: usize,
+
+    /// Most members per group; GROUP_ADD beyond it fails with `limit_exceeded`.
+    #[arg(long, env = "TUTTI_MAX_MEMBERS_PER_GROUP", default_value_t = 100_000)]
+    pub max_members_per_group: usize,
+
+    /// Most group memberships one connection may add; beyond it, `limit_exceeded`.
+    #[arg(long, env = "TUTTI_MAX_GROUPS_PER_CONN", default_value_t = 100_000)]
+    pub max_groups_per_conn: usize,
+
+    /// Payload bytes buffered across all channels and grace buffers; a SEND beyond it
+    /// fails with `limit_exceeded`.
+    #[arg(long, env = "TUTTI_MAX_QUEUED_BYTES", default_value_t = 512 << 20)]
+    pub max_queued_bytes: usize,
+
+    /// TLS certificate chain (PEM) for TCP listeners. Needs `--tls-key`.
+    #[arg(long, env = "TUTTI_TLS_CERT", requires = "tls_key")]
+    pub tls_cert: Option<std::path::PathBuf>,
+
+    /// TLS private key (PEM) for TCP listeners.
+    #[arg(long, env = "TUTTI_TLS_KEY", requires = "tls_cert")]
+    pub tls_key: Option<std::path::PathBuf>,
+
+    /// CA bundle (PEM) that client certificates must chain to: turns on mTLS.
+    #[arg(long, env = "TUTTI_TLS_CLIENT_CA", requires = "tls_cert")]
+    pub tls_client_ca: Option<std::path::PathBuf>,
+
     /// Reject FLUSH requests.
     #[arg(long, env = "TUTTI_DISABLE_FLUSH")]
     pub disable_flush: bool,

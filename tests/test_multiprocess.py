@@ -61,6 +61,7 @@ def spawn(mode, broker, n):
         for i in range(PROCS)
     ]
     for p in procs:
+        assert p.stdout is not None
         assert "ready" in json.loads(p.stdout.readline())
     return procs
 
@@ -68,6 +69,7 @@ def spawn(mode, broker, n):
 def results(procs):
     out = []
     for p in procs:
+        assert p.stdout is not None
         line = p.stdout.readline()
         assert p.wait(timeout=60) == 0
         out.append(json.loads(line))
@@ -78,6 +80,7 @@ def test_group_fan_out_across_processes(start_broker):
     broker, n = start_broker(), 200
     procs = spawn("fan_out", broker, n)
     for p in procs:
+        assert p.stdin is not None
         p.stdin.write("go\n")
         p.stdin.flush()
     for r in results(procs):

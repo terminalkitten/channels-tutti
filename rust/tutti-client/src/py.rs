@@ -1,12 +1,12 @@
 //! `channels_tutti._core.Client`: the Python face of [`crate::client::Client`].
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use pyo3::exceptions::{
-    PyConnectionError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
-};
+use pyo3::exceptions::{PyConnectionError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 use pyo3_async_runtimes::generic::future_into_py;
@@ -157,6 +157,32 @@ fn check_group(name: &str) -> PyResult<()> {
     }
 }
 
+/// The layer's `tls` setting: `{"ca": path, "cert": path, "key": path, "server_name": name}`.
+/// `ca` is required; `cert` and `key` (mTLS) go together.
+fn tls_config(mut tls: HashMap<String, String>) -> PyResult<crate::tls::Tls> {
+    let ca = tls
+        .remove("ca")
+        .ok_or_else(|| PyValueError::new_err("tls needs a \"ca\" (the broker's CA bundle)"))?;
+    let cert = tls.remove("cert");
+    let key = tls.remove("key");
+    let server_name = tls.remove("server_name");
+    if let Some(unknown) = tls.keys().next() {
+        return Err(PyValueError::new_err(format!(
+            "unknown tls setting {unknown:?}: expected ca, cert, key, server_name"
+        )));
+    }
+    let cert_key = match (&cert, &key) {
+        (Some(c), Some(k)) => Some((Path::new(c), Path::new(k))),
+        (None, None) => None,
+        _ => {
+            return Err(PyValueError::new_err(
+                "tls \"cert\" and \"key\" go together",
+            ))
+        }
+    };
+    crate::tls::Tls::new(Path::new(&ca), cert_key, server_name).map_err(PyValueError::new_err)
+}
+
 fn seconds(name: &str, value: f64) -> PyResult<Duration> {
     Duration::try_from_secs_f64(value)
         .map_err(|_| PyValueError::new_err(format!("{name} must be >= 0, got {value}")))
@@ -172,16 +198,13 @@ impl Client {
     #[allow(clippy::too_many_arguments)]
     fn new(
         hosts: Vec<String>,
-        tls: Option<Bound<'_, PyAny>>,
+        tls: Option<HashMap<String, String>>,
         expiry: f64,
         local_capacity: usize,
         connect_timeout: f64,
         heartbeat_ms: Option<u32>,
         worker_threads: Option<usize>,
     ) -> PyResult<Self> {
-        if tls.is_some() {
-            return Err(PyNotImplementedError::new_err("TLS isn't supported yet"));
-        }
         // ponytail: first host only; sharding across brokers is a later design (plan Phase 7).
         let host = hosts
             .into_iter()
@@ -197,6 +220,7 @@ impl Client {
                 local_capacity: local_capacity.max(1),
                 connect_timeout: seconds("connect_timeout", connect_timeout)?,
                 heartbeat_ms,
+                tls: tls.map(tls_config).transpose()?,
             },
             core: Mutex::new(None),
         })
@@ -324,6 +348,14 @@ impl Client {
             core.close();
         }
         future_into_py::<ProcRuntime, _, _>(py, async move { Ok(()) })
+    }
+
+    /// Drops this process's connection as a network failure would, and stays away for
+    /// `hold` seconds before reconnecting (tests only).
+    #[pyo3(signature = (hold = 0.0))]
+    fn _reconnect(&self, hold: f64) -> PyResult<()> {
+        self.core().bounce(seconds("hold", hold)?);
+        Ok(())
     }
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {

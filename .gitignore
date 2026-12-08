@@ -52,3 +52,7 @@ tmp/
 CLAUDE.local.md
 .claude/settings.local.json
 .dokk/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/Cargo.lock

@@ -22,6 +22,8 @@ pyo3-async-runtimes.workspace = true
 rmp.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 tokio-util.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
 tutti-protocol.workspace = true
 
 [lints]

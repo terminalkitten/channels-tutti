@@ -26,6 +26,22 @@ CHANNEL_LAYERS = {
 }
 ```
 
+`expiry` and `capacity` work as in channels_redis. `group_expiry`, `capacity` and
+`channel_capacity` for normal channels and groups are set on the broker
+(`tutti-broker --help`). For TCP between hosts, use mTLS: see
+[docs/SECURITY.md](docs/SECURITY.md).
+
+## Differences from channels_redis
+
+1. `ChannelFull` isn't raised for sends to another process's specific channel. The
+   receiving process enforces `capacity` by dropping its oldest message.
+2. Nothing is persisted. Clients reconnect and re-add their groups after a broker
+   restart, but messages queued in the broker are lost.
+3. `group_expiry`, `capacity` and `channel_capacity` are configured on the broker,
+   not per client.
+4. Messages are limited to what msgpack can encode, as with channels_redis' default
+   serializer. There's no custom serializer hook.
+
 ## Develop
 
 Needs Rust, [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/).

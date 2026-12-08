@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops: waiting receives are re-issued, and groups of its own channels are re-added
   after a broker restart. `stats()` reports `connects`.
 - Cancelling a `receive` never loses a message, even if it had already arrived.
+- `tutti-broker`: a grace buffer keeps messages for a reconnecting process
+  (`--grace-ms`, `--grace-max-bytes`).
+- TLS and mTLS over TCP: `--tls-cert`, `--tls-key` and `--tls-client-ca` on the broker,
+  `tls={"ca", "cert", "key", "server_name"}` on the layer.
+- `tutti-broker`: `--outbound-capacity`, `--max-members-per-group`,
+  `--max-groups-per-conn` and `--max-queued-bytes`.
+- `docs/SECURITY.md`, a decoder fuzz target, and `cargo deny` / `cargo audit` in CI.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 

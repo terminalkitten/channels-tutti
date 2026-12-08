@@ -1,0 +1,23 @@
+[package]
+name = "tutti-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1.12"
+libfuzzer-sys = "0.4"
+tutti-protocol = { path = "../rust/tutti-protocol" }
+
+# Not part of the main workspace: cargo-fuzz needs nightly.
+[workspace]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false

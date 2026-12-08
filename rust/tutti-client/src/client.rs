@@ -35,6 +35,8 @@ pub struct Config {
     pub connect_timeout: Duration,
     /// Overrides the heartbeat interval announced by the broker.
     pub heartbeat_ms: Option<u32>,
+    /// TLS for `tcp://` hosts.
+    pub tls: Option<crate::tls::Tls>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +117,10 @@ pub struct Client {
     pub stats: Stats,
     /// Stops the connection task.
     shutdown: CancellationToken,
+    /// Drops the current connection (it reconnects with the same key): for tests.
+    bounce: Arc<Notify>,
+    /// How long to stay away after a bounce, in milliseconds.
+    bounce_hold_ms: AtomicU64,
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -144,6 +150,8 @@ impl Client {
             memberships: DashSet::new(),
             stats: Stats::default(),
             shutdown: CancellationToken::new(),
+            bounce: Arc::new(Notify::new()),
+            bounce_hold_ms: AtomicU64::new(0),
         });
         tokio::spawn(connection(Arc::downgrade(&client), out_rx, state_tx));
         tokio::spawn(sweeper(Arc::downgrade(&client)));
@@ -175,6 +183,14 @@ impl Client {
 
     pub fn close(&self) {
         self.shutdown.cancel();
+    }
+
+    /// Drops the connection as a network failure would; it reconnects with the same
+    /// process key. For tests.
+    pub fn bounce(&self, hold: Duration) {
+        let ms = u64::try_from(hold.as_millis()).unwrap_or(u64::MAX);
+        self.bounce_hold_ms.store(ms, Ordering::SeqCst);
+        self.bounce.notify_one();
     }
 
     /// Waits for a connection, for up to `connect_timeout`.
@@ -234,10 +250,12 @@ impl Client {
                     recv_channel: recv_channel.clone(),
                 },
             );
-            let guard = PendingGuard {
+            let mut guard = PendingGuard {
                 client: self,
                 req_id,
                 generation,
+                rx: Some(rx),
+                recv_channel: recv_channel.as_deref(),
             };
             if self.generation.load(Ordering::SeqCst) != generation {
                 continue; // the connection dropped meanwhile; the guard cleans up
@@ -250,8 +268,12 @@ impl Client {
             {
                 return Err(Error::Connection("client closed".into()));
             }
-            if let Ok(reply) = rx.await {
-                std::mem::forget(guard);
+            let reply = match guard.rx.as_mut() {
+                Some(rx) => rx.await,
+                None => continue,
+            };
+            guard.rx = None; // answered (or failed): nothing for the guard to do
+            if let Ok(reply) = reply {
                 return Ok(reply);
             }
             // The connection dropped: `fail_pending` removed our entry.
@@ -495,13 +517,25 @@ struct PendingGuard<'a> {
     client: &'a Client,
     req_id: u32,
     generation: u64,
+    /// The reply's receiving end, until the request has read it.
+    rx: Option<oneshot::Receiver<Reply>>,
+    recv_channel: Option<&'a str>,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         let c = self.client;
+        let Some(mut rx) = self.rx.take() else {
+            return; // the request read its reply
+        };
         let Some((_, pending)) = c.pending.remove(&self.req_id) else {
-            return; // already completed by the reader, or failed by a disconnect
+            // Completed by the reader, but dropped before reading it: a received
+            // message would die in the channel, so put it back.
+            if let (Ok(Reply::Payload(payload)), Some(channel)) = (rx.try_recv(), self.recv_channel)
+            {
+                c.put_back(channel, payload);
+            }
+            return;
         };
         let Some(channel) = pending.recv_channel else {
             return;
@@ -542,10 +576,14 @@ async fn connection(
     mut out_rx: mpsc::Receiver<(u64, Bytes)>,
     state: watch::Sender<State>,
 ) {
-    let Some((cfg, token, shutdown)) = client
-        .upgrade()
-        .map(|c| (c.cfg.clone(), c.token.clone(), c.shutdown.clone()))
-    else {
+    let Some((cfg, token, shutdown, bounce)) = client.upgrade().map(|c| {
+        (
+            c.cfg.clone(),
+            c.token.clone(),
+            c.shutdown.clone(),
+            c.bounce.clone(),
+        )
+    }) else {
         return;
     };
     let mut server_id = None;
@@ -558,6 +596,7 @@ async fn connection(
             out_rx: &mut out_rx,
             state: &state,
             server_id: &mut server_id,
+            bounce: &bounce,
             up: false,
         };
         let reason = tokio::select! {
@@ -576,11 +615,12 @@ async fn connection(
         c.generation.fetch_add(1, Ordering::SeqCst);
         let _ = state.send(State::Connecting(Some(reason)));
         c.fail_pending();
+        let hold = Duration::from_millis(c.bounce_hold_ms.swap(0, Ordering::SeqCst));
         drop(c);
         attempt = if was_up { 0 } else { attempt.saturating_add(1) };
         tokio::select! {
             () = shutdown.cancelled() => {}
-            () = tokio::time::sleep(backoff(attempt)) => {}
+            () = tokio::time::sleep(backoff(attempt).max(hold)) => {}
         }
     }
 }
@@ -601,15 +641,19 @@ fn backoff(attempt: u32) -> Duration {
 
 enum Stream {
     Tcp(tokio::net::TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
     #[cfg(unix)]
     Unix(tokio::net::UnixStream),
 }
 
-async fn connect(host: &str) -> std::io::Result<Stream> {
+async fn connect(host: &str, tls: Option<&crate::tls::Tls>) -> std::io::Result<Stream> {
     if let Some(addr) = host.strip_prefix("tcp://") {
         let s = tokio::net::TcpStream::connect(addr).await?;
         s.set_nodelay(true)?;
-        return Ok(Stream::Tcp(s));
+        return Ok(match tls {
+            Some(tls) => Stream::Tls(Box::new(tls.connect(addr, s).await?)),
+            None => Stream::Tcp(s),
+        });
     }
     #[cfg(unix)]
     if let Some(path) = host.strip_prefix("unix://") {
@@ -629,6 +673,7 @@ struct Link<'a> {
     state: &'a watch::Sender<State>,
     /// The broker's id from the last WELCOME: a new id means the broker restarted.
     server_id: &'a mut Option<String>,
+    bounce: &'a Notify,
     /// Set once the handshake succeeds.
     up: bool,
 }
@@ -637,10 +682,16 @@ impl Link<'_> {
     /// Connects and runs one connection. Returns why it ended.
     async fn connect_and_run(&mut self) -> String {
         let host = &self.cfg.host;
-        match timeout(self.cfg.connect_timeout, connect(host)).await {
+        match timeout(
+            self.cfg.connect_timeout,
+            connect(host, self.cfg.tls.as_ref()),
+        )
+        .await
+        {
             Err(_) => format!("timed out connecting to {host}"),
             Ok(Err(e)) => format!("can't connect to {host}: {e}"),
             Ok(Ok(Stream::Tcp(s))) => self.run(s).await,
+            Ok(Ok(Stream::Tls(s))) => self.run(s).await,
             #[cfg(unix)]
             Ok(Ok(Stream::Unix(s))) => self.run(s).await,
         }
@@ -719,6 +770,7 @@ impl Link<'_> {
         let mut nonce = 0u64;
         loop {
             tokio::select! {
+                () = self.bounce.notified() => return "bounced".into(),
                 frame = self.out_rx.recv() => {
                     let Some(first) = frame else { return "client dropped".into() };
                     let mut next = Some(first);

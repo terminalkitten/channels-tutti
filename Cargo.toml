@@ -20,8 +20,10 @@ proptest = "1.12"
 pyo3 = "0.30"
 pyo3-async-runtimes = "0.30"
 rmp = "0.8"
+rustls-pki-types = { version = "1.16", features = ["std"] }
 tempfile = "3.27"
 tokio = "1.54"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 tokio-util = { version = "0.7.20", features = ["codec", "rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

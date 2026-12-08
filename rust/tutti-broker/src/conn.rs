@@ -269,8 +269,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             } else if !is_valid_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
-                state.group_add(&group, &channel);
-                Frame::Ok { req_id }
+                ok_or_err(req_id, state.group_add(conn, &group, &channel))
             }
         }
         Frame::GroupDiscard {
@@ -283,7 +282,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             } else if !is_valid_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
-                state.group_discard(&group, &channel);
+                state.group_discard(conn, &group, &channel);
                 Frame::Ok { req_id }
             }
         }

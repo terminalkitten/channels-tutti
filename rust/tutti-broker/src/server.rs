@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
+use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -19,10 +20,9 @@ use crate::state::{Limits, State};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
-const OUTBOUND_CAPACITY: usize = 10_000;
 
 enum Listener {
-    Tcp(TcpListener),
+    Tcp(TcpListener, Option<TlsAcceptor>),
     #[cfg(unix)]
     Unix(UnixListener, PathBuf),
 }
@@ -40,9 +40,30 @@ fn invalid(msg: String) -> io::Error {
 impl Server {
     /// Binds every `--listen` address.
     pub async fn bind(config: &Config) -> io::Result<Self> {
+        let tls = match (&config.tls_cert, &config.tls_key) {
+            (Some(cert), Some(key)) => Some(crate::tls::acceptor(
+                cert,
+                key,
+                config.tls_client_ca.as_deref(),
+            )?),
+            _ => None,
+        };
         let mut listeners = Vec::new();
         for url in &config.listen {
-            listeners.push(bind_one(url, config.unix_mode).await?);
+            let mut listener = bind_one(url, config.unix_mode).await?;
+            if let Listener::Tcp(l, acceptor) = &mut listener {
+                let addr = l.local_addr()?;
+                *acceptor = tls.clone();
+                if acceptor.is_none() && !addr.ip().is_loopback() {
+                    tracing::warn!(
+                        %addr,
+                        "listening on a non-loopback address WITHOUT TLS: anyone who can \
+                         reach it can read and send every message; use --tls-cert and \
+                         --tls-client-ca"
+                    );
+                }
+            }
+            listeners.push(listener);
         }
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(io::Error::other)?;
@@ -53,12 +74,17 @@ impl Server {
                 capacities: config.capacity.clone(),
                 group_expiry: Duration::from_secs(config.group_expiry),
                 flush_enabled: !config.disable_flush,
+                grace: Duration::from_millis(config.grace_ms),
+                grace_max_bytes: config.grace_max_bytes,
+                max_members_per_group: config.max_members_per_group,
+                max_groups_per_conn: config.max_groups_per_conn,
+                max_queued_bytes: config.max_queued_bytes,
             })),
             opts: Arc::new(ConnOpts {
                 server_id,
                 max_frame_length: config.max_frame_length,
                 heartbeat_ms: config.heartbeat_ms,
-                outbound_capacity: OUTBOUND_CAPACITY,
+                outbound_capacity: config.outbound_capacity,
             }),
             listeners,
         })
@@ -69,7 +95,7 @@ impl Server {
         self.listeners
             .iter()
             .filter_map(|l| match l {
-                Listener::Tcp(t) => t.local_addr().ok(),
+                Listener::Tcp(t, _) => t.local_addr().ok(),
                 #[cfg(unix)]
                 Listener::Unix(..) => None,
             })
@@ -92,7 +118,7 @@ impl Server {
                 tracker.clone(),
             );
             match listener {
-                Listener::Tcp(l) => {
+                Listener::Tcp(l, tls) => {
                     tracker.spawn(async move {
                         loop {
                             let accepted = tokio::select! {
@@ -100,14 +126,31 @@ impl Server {
                                 a = l.accept() => a,
                             };
                             match accepted {
-                                Ok((stream, _)) => {
+                                Ok((stream, peer)) => {
                                     let _ = stream.set_nodelay(true);
-                                    tasks.spawn(conn::run(
-                                        stream,
-                                        state.clone(),
-                                        opts.clone(),
-                                        token2.clone(),
-                                    ));
+                                    let (state, opts, token) =
+                                        (state.clone(), opts.clone(), token2.clone());
+                                    let Some(tls) = tls.clone() else {
+                                        tasks.spawn(conn::run(stream, state, opts, token));
+                                        continue;
+                                    };
+                                    tasks.spawn(async move {
+                                        let handshake = tokio::time::timeout(
+                                            conn::HELLO_TIMEOUT,
+                                            tls.accept(stream),
+                                        );
+                                        match handshake.await {
+                                            Ok(Ok(stream)) => {
+                                                conn::run(stream, state, opts, token).await;
+                                            }
+                                            Ok(Err(e)) => {
+                                                tracing::info!(%peer, error = %e, "TLS handshake failed");
+                                            }
+                                            Err(_) => {
+                                                tracing::info!(%peer, "TLS handshake timed out");
+                                            }
+                                        }
+                                    });
                                 }
                                 Err(e) => accept_failed(e).await,
                             }
@@ -178,7 +221,7 @@ async fn bind_one(url: &str, #[allow(unused)] unix_mode: u32) -> io::Result<List
     if let Some(addr) = url.strip_prefix("tcp://") {
         let listener = TcpListener::bind(addr).await?;
         tracing::info!(addr = %listener.local_addr()?, "listening (tcp)");
-        return Ok(Listener::Tcp(listener));
+        return Ok(Listener::Tcp(listener, None));
     }
     if let Some(path) = url.strip_prefix("unix://") {
         #[cfg(unix)]
