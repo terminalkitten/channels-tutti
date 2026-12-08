@@ -7,7 +7,8 @@ mod tls;
 use pyo3::prelude::*;
 
 #[pymodule]
-mod _core {
+#[pyo3(name = "core")]
+mod core_module {
     #[pymodule_export]
     use super::py::Client;
 

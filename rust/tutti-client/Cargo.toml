@@ -1,6 +1,6 @@
 [package]
 name = "tutti-client"
-description = "Rust client for Tutti, exposed to Python as channels_tutti._core"
+description = "Rust client for Tutti, exposed to Python as channels_tutti.core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [lib]
-name = "_core"
+name = "tutti_client"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

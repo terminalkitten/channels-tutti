@@ -1,10 +1,10 @@
 import pytest
 
-from channels_tutti import TuttiLayer, _core
+from channels_tutti import TuttiLayer, core
 
 
 def test_native_module_loads():
-    assert _core.PROTOCOL_VERSION == 1
+    assert core.PROTOCOL_VERSION == 1
 
 
 def test_layer_accepts_config():

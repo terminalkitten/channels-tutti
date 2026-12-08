@@ -98,5 +98,5 @@ skip_covered = true
 [tool.maturin]
 manifest-path = "rust/tutti-client/Cargo.toml"
 python-source = "python"
-module-name = "channels_tutti._core"
+module-name = "channels_tutti.core"
 features = ["pyo3/extension-module", "pyo3/abi3-py310"]

@@ -17,7 +17,7 @@ use crate::client::{self, Error};
 use crate::convert;
 use crate::runtime::{self, ProcRuntime};
 
-#[pyclass(module = "channels_tutti._core", frozen)]
+#[pyclass(module = "channels_tutti.core", frozen)]
 pub struct Client {
     cfg: client::Config,
     core: Mutex<Option<(u32, Arc<client::Client>)>>,

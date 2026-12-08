@@ -19,10 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RECV_CANCEL, GROUP_ADD, GROUP_DISCARD, GROUP_SEND, FLUSH, PING, heartbeat timeouts,
   expiry sweeping and graceful shutdown. `just soak` runs a broker under random load.
 - `tutti-broker`: `--capacity PATTERN=N` per-channel capacities (fnmatch globs).
-- `channels_tutti.TuttiLayer` and the `_core` Rust client: send, receive, groups and
+- `channels_tutti.TuttiLayer` and the `core` Rust client: send, receive, groups and
   flush over one connection per process (rebuilt after `fork()`), cancellation-safe
   receives, and local queues for this process's specific channels.
-- `channels_tutti._core.pack` / `unpack`: msgpack-python-compatible serialisation,
+- `channels_tutti.core.pack` / `unpack`: msgpack-python-compatible serialisation,
   tested byte for byte against msgpack.
 - The client reconnects with backoff after the broker restarts or the connection
   drops: waiting receives are re-issued, and groups of its own channels are re-added

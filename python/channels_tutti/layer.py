@@ -7,7 +7,7 @@ from typing import Any
 
 from channels.layers import BaseChannelLayer
 
-from channels_tutti._core import Client
+from channels_tutti.core import Client
 
 logger = logging.getLogger("channels_tutti")
 

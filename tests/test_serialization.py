@@ -1,7 +1,7 @@
 import msgpack
 import pytest
 
-from channels_tutti._core import pack, unpack
+from channels_tutti.core import pack, unpack
 
 VALUES = [
     None,
