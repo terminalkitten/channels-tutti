@@ -1,3 +1,5 @@
+![Tutti: a fast Rust-powered channel layer for Django Channels](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/.github/banner.png)
+
 # Tutti
 
 **Tutti: a fast Rust-powered channel layer for Django Channels.**
