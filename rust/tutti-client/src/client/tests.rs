@@ -148,6 +148,28 @@ async fn no_heartbeat_timeout_after_a_stall() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn handshake_times_out() {
+    let (_client, mut conns) = start(config(), 64 * 1024);
+    let _silent = conns.recv().await.unwrap();
+    let mut peer = timeout(Duration::from_secs(30), conns.recv())
+        .await
+        .expect("no CHALLENGE must time out")
+        .unwrap();
+    send(
+        &mut peer,
+        &Frame::Challenge {
+            version: PROTOCOL_VERSION,
+            nonce: [0; 32],
+        },
+    )
+    .await;
+    timeout(Duration::from_secs(30), conns.recv())
+        .await
+        .expect("no WELCOME must time out")
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn silent_broker_times_out() {
     let (client, mut conns) = start(config(), 64 * 1024);
     let _peer = accept(&mut conns, 1000, DEFAULT_MAX_FRAME_LENGTH).await;

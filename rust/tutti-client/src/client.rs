@@ -733,56 +733,83 @@ struct Link<'a> {
     up: bool,
 }
 
+type Conn = Framed<Stream, LengthDelimitedCodec>;
+
+struct Welcome {
+    framed: Conn,
+    server_id: String,
+    max_frame_length: u32,
+    heartbeat_ms: u32,
+}
+
+async fn next_frame(framed: &mut Conn) -> std::result::Result<Frame, String> {
+    match framed.next().await {
+        Some(Ok(body)) => decode(&body.freeze()).map_err(|e| format!("bad frame from broker: {e}")),
+        Some(Err(e)) => Err(format!("read failed: {e}")),
+        None => Err("broker closed the connection".into()),
+    }
+}
+
+/// CHALLENGE, HELLO, WELCOME.
+async fn handshake(stream: Stream, token: &str) -> std::result::Result<Welcome, String> {
+    let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
+    match next_frame(&mut framed).await? {
+        Frame::Challenge {
+            version: PROTOCOL_VERSION,
+            ..
+        } => {}
+        other => return Err(format!("expected CHALLENGE, got {other:?}")),
+    }
+    let hello = Frame::Hello {
+        version: PROTOCOL_VERSION,
+        proc_key: format!("{token}!"),
+        auth: Bytes::new(),
+    };
+    if let Err(e) = framed.send(encode(&hello)).await {
+        return Err(format!("write failed: {e}"));
+    }
+    match next_frame(&mut framed).await? {
+        Frame::Welcome {
+            server_id,
+            max_frame_length,
+            heartbeat_ms,
+        } => Ok(Welcome {
+            framed,
+            server_id,
+            max_frame_length,
+            heartbeat_ms,
+        }),
+        // On `proc_key_in_use` we keep our key and retry: the broker drops the old
+        // connection within 3 heartbeats, and a new key would orphan every specific
+        // channel this process has handed out.
+        Frame::Goodbye { reason } => Err(format!("broker refused the connection: {reason}")),
+        other => Err(format!("expected WELCOME, got {other:?}")),
+    }
+}
+
 impl Link<'_> {
     async fn connect_and_run(&mut self) -> String {
         let host = &self.cfg.host;
-        match timeout(self.cfg.connect_timeout, (self.dial)()).await {
+        let connect = async {
+            let stream = (self.dial)()
+                .await
+                .map_err(|e| format!("can't connect to {host}: {e}"))?;
+            handshake(stream, self.token).await
+        };
+        match timeout(self.cfg.connect_timeout, connect).await {
             Err(_) => format!("timed out connecting to {host}"),
-            Ok(Err(e)) => format!("can't connect to {host}: {e}"),
-            Ok(Ok(s)) => self.run(s).await,
+            Ok(Err(reason)) => reason,
+            Ok(Ok(welcome)) => self.run(welcome).await,
         }
     }
 
-    async fn run(&mut self, stream: Stream) -> String {
-        let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
-        macro_rules! next_frame {
-            () => {
-                match framed.next().await {
-                    Some(Ok(body)) => decode(&body.freeze()),
-                    Some(Err(e)) => return format!("read failed: {e}"),
-                    None => return "broker closed the connection".into(),
-                }
-            };
-        }
-        match next_frame!() {
-            Ok(Frame::Challenge {
-                version: PROTOCOL_VERSION,
-                ..
-            }) => {}
-            other => return format!("expected CHALLENGE, got {other:?}"),
-        }
-        let hello = Frame::Hello {
-            version: PROTOCOL_VERSION,
-            proc_key: format!("{}!", self.token),
-            auth: Bytes::new(),
-        };
-        if let Err(e) = framed.send(encode(&hello)).await {
-            return format!("write failed: {e}");
-        }
-        let (server_id, max_frame_length, heartbeat_ms) = match next_frame!() {
-            Ok(Frame::Welcome {
-                server_id,
-                max_frame_length,
-                heartbeat_ms,
-            }) => (server_id, max_frame_length, heartbeat_ms),
-            // On `proc_key_in_use` we keep our key and retry: the broker drops
-            // the old connection within 3 heartbeats, and a new key would orphan every
-            // specific channel this process has handed out.
-            Ok(Frame::Goodbye { reason }) => {
-                return format!("broker refused the connection: {reason}")
-            }
-            other => return format!("expected WELCOME, got {other:?}"),
-        };
+    async fn run(&mut self, welcome: Welcome) -> String {
+        let Welcome {
+            mut framed,
+            server_id,
+            max_frame_length,
+            heartbeat_ms,
+        } = welcome;
         framed
             .codec_mut()
             .set_max_frame_length(max_frame_length as usize);
@@ -821,7 +848,7 @@ impl Link<'_> {
 
 /// Reads until the link fails. No frame for 3 heartbeats means the broker is gone.
 async fn read_loop(
-    mut source: SplitStream<Framed<Stream, LengthDelimitedCodec>>,
+    mut source: SplitStream<Conn>,
     heartbeat: Duration,
     client: &Weak<Client>,
 ) -> String {
@@ -847,7 +874,7 @@ async fn read_loop(
 /// Writes queued frames and pings until the link fails. A write that takes longer than
 /// 3 heartbeats ends the link.
 async fn write_loop(
-    mut sink: SplitSink<Framed<Stream, LengthDelimitedCodec>, Bytes>,
+    mut sink: SplitSink<Conn, Bytes>,
     out_rx: &mut mpsc::Receiver<(u64, Bytes)>,
     heartbeat: Duration,
     generation: u64,
