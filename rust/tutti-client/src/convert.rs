@@ -245,11 +245,11 @@ impl<'a> Reader<'a> {
         if n > self.buf.len() - self.pos {
             return Err(incomplete());
         }
-        let list = PyList::empty(py);
+        let mut items = Vec::with_capacity(n);
         for _ in 0..n {
-            list.append(self.value(py, depth + 1)?)?;
+            items.push(self.value(py, depth + 1)?);
         }
-        Ok(list.into_any())
+        Ok(PyList::new(py, items)?.into_any())
     }
 
     fn map<'py>(&mut self, py: Python<'py>, n: usize, depth: usize) -> PyResult<Bound<'py, PyAny>> {
