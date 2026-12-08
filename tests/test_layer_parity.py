@@ -50,7 +50,8 @@ def layer(
             "CONFIG": {"hosts": [REDIS_URL]},
         }
     else:
-        config = {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+        # Its group_send drops messages for a full channel; 100 is too few for the streams.
+        config = {"BACKEND": "channels.layers.InMemoryChannelLayer", "CONFIG": {"capacity": 1000}}
     settings.CHANNEL_LAYERS = {"default": config}
     channel_layer = get_channel_layer()
     yield channel_layer
@@ -121,7 +122,9 @@ async def test_stream(layer: Any) -> None:
     count = 200
     viewers = [await connect("/ws/stream/llm/") for _ in range(3)]
     await viewers[1].send_json_to({"count": count})
-    seen = [[await v.receive_json_from(timeout=5) for _ in range(count + 1)] for v in viewers]
+    seen = []
+    for viewer in viewers:
+        seen.append([await viewer.receive_json_from() for _ in range(count + 1)])
     for viewer in viewers:
         assert await viewer.receive_nothing()
         await viewer.disconnect()

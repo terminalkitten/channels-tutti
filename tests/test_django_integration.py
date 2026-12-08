@@ -28,7 +28,8 @@ def layer(
             "CONFIG": {"hosts": [start_broker().host]},
         }
     else:
-        config = {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+        # Its group_send drops messages for a full channel; 100 is too few for the streams.
+        config = {"BACKEND": "channels.layers.InMemoryChannelLayer", "CONFIG": {"capacity": 1000}}
     settings.CHANNEL_LAYERS = {"default": config}
     channel_layer = get_channel_layer()
     yield channel_layer
@@ -115,9 +116,9 @@ async def test_stream_ordering(layer: Any) -> None:
     await viewers[0].send_json_to({"count": count})
 
     for viewer in viewers:
-        seqs = [(await viewer.receive_json_from(timeout=5))["seq"] for _ in range(count)]
+        seqs = [(await viewer.receive_json_from())["seq"] for _ in range(count)]
         assert seqs == list(range(count))
-        assert await viewer.receive_json_from(timeout=5) == {"done": count}
+        assert await viewer.receive_json_from() == {"done": count}
     await disconnect(*viewers)
 
 
