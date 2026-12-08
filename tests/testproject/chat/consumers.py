@@ -23,7 +23,7 @@ DROP_SECONDS = 3.0
 DEMO_CHANNELS = (
     "lobby", "dev", "ops", "design", "random", "memes", "support", "sales", "alerts", "music",
 )  # fmt: skip
-DEMO_LIMITS = {"traffic": (0, 5_000), "burst": (1, 20_000)}
+DEMO_LIMITS = {"traffic": (0, 1_000), "burst": (1, 5_000)}
 DEMO_BATCH = 64
 DEMO_TICK = 0.05
 DEMO_USERS = (

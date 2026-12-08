@@ -176,12 +176,12 @@
       </section>
       <section>
         <label class="control">Bot traffic <output id="traffic-out" class="num"></output>
-          <input id="traffic" type="range" min="0" max="8" value="3">
+          <input id="traffic" type="range" min="0" max="7" value="4">
         </label>
         <label class="control">Members <output id="members-out" class="num"></output>
-          <input id="members" type="range" min="10" max="250" step="10" value="100">
+          <input id="members" type="range" min="5" max="15" step="5" value="10">
         </label>
-        <button id="burst" type="button" disabled>Burst 5,000 messages</button>
+        <button id="burst" type="button" disabled>Burst 1,000 messages</button>
         <p id="burst-result" aria-live="polite"></p>
       </section>
       <p class="note">
@@ -202,8 +202,8 @@
       alerts: "Pages and monitors, mostly harmless.", music: "What everyone is listening to.",
     };
     const WEIGHTS = { lobby: 6, dev: 4, ops: 3, design: 2, random: 3, memes: 2, support: 2, sales: 1, alerts: 2, music: 1 };
-    const RATES = [0, 50, 100, 200, 500, 1000, 2000, 3000, 5000];
-    const BURST = 5000, KEEP = 200, SETTLE_MS = 3000, BUCKET_MS = 250, BUCKETS = 128, SPARK = 120, RING = 8192;
+    const RATES = [0, 10, 25, 50, 100, 200, 500, 1000];
+    const BURST = 1000, KEEP = 200, SETTLE_MS = 3000, BUCKET_MS = 250, BUCKETS = 128, SPARK = 120, RING = 8192;
     const COLORS = ["#3a9a4c", "#d07a3c", "#3f7fc4", "#c2557a", "#2a9499", "#9a7b2f", "#5b6bd6", "#b0569f"];
 
     const peer = new URLSearchParams(location.search).get("peer");

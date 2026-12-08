@@ -199,8 +199,8 @@ async def test_demo_post_and_view(layer: Any) -> None:
     "command",
     [
         {"burst": 0},
-        {"burst": 20_001},
-        {"traffic": 5_001},
+        {"burst": 5_001},
+        {"traffic": 1_001},
         {"traffic": "200"},
         {"traffic": True},
         {"view": "nowhere"},
