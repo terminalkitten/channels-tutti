@@ -8,6 +8,7 @@
 //! - decode: arrays become lists, bin becomes bytes, and map keys must be str or bytes
 //!   (`strict_map_key`), else `ValueError`.
 
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -79,17 +80,28 @@ fn write_scalar(out: &mut Vec<u8>, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         ok(wr::write_nil(out));
     } else if let Ok(b) = obj.cast::<PyBytes>() {
         ok(wr::write_bin(out, b.as_bytes()));
-    } else if let Ok(b) = obj.cast::<PyByteArray>() {
-        ok(wr::write_bin(out, &b.to_vec()));
-    } else if obj.is_instance_of::<PyMemoryView>() {
-        let bytes = obj.call_method0("tobytes")?;
-        ok(wr::write_bin(out, bytes.cast::<PyBytes>()?.as_bytes()));
+    } else if obj.is_instance_of::<PyByteArray>() || obj.is_instance_of::<PyMemoryView>() {
+        write_buffer(out, obj)?;
     } else {
         let name = obj.get_type().name()?;
         return Err(PyTypeError::new_err(format!(
             "can not serialize '{name}' object"
         )));
     }
+    Ok(())
+}
+
+/// Copies a byte buffer straight into `out`; other item formats via `tobytes()`.
+fn write_buffer(out: &mut Vec<u8>, obj: &Bound<'_, PyAny>) -> PyResult<()> {
+    if let Ok(buf) = PyBuffer::<u8>::get(obj) {
+        let n = buf.item_count();
+        ok(wr::write_bin_len(out, len_u32(n)?));
+        let start = out.len();
+        out.resize(start + n, 0);
+        return buf.copy_to_slice(obj.py(), &mut out[start..]);
+    }
+    let bytes = obj.call_method0("tobytes")?;
+    ok(wr::write_bin(out, bytes.cast::<PyBytes>()?.as_bytes()));
     Ok(())
 }
 
