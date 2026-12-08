@@ -45,7 +45,7 @@ from channels.exceptions import ChannelFull
 if sys.version_info >= (3, 11):
     import asyncio as async_timeout
 else:  # upstream's dependency; redis-py installs it below Python 3.11.3
-    import async_timeout  # ty: ignore[import-not-found]
+    import async_timeout
 
 
 async def send_three_messages_with_delay(channel_name, channel_layer, delay):

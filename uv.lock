@@ -457,6 +457,7 @@ broker = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "async-timeout" },
     { name = "channels", extra = ["daphne"] },
     { name = "channels-redis" },
     { name = "coverage", version = "7.16.2", source = { registry = "https://pypi.org/simple" }, extra = ["toml"], marker = "python_full_version < '3.11'" },
@@ -488,6 +489,7 @@ provides-extras = ["broker"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "async-timeout" },
     { name = "channels", extras = ["daphne"] },
     { name = "channels-redis", specifier = ">=4.2,<5" },
     { name = "coverage", extras = ["toml"] },

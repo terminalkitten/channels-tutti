@@ -45,7 +45,7 @@ from asgiref.sync import async_to_sync
 if sys.version_info >= (3, 11):
     import asyncio as async_timeout
 else:  # upstream's dependency; redis-py installs it below Python 3.11.3
-    import async_timeout  # ty: ignore[import-not-found]
+    import async_timeout
 
 BACKENDS = ("tutti", "redis", "redis-pubsub")
 

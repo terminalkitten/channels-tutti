@@ -115,9 +115,9 @@ async def test_stream_ordering(layer: Any) -> None:
     await viewers[0].send_json_to({"count": count})
 
     for viewer in viewers:
-        seqs = [(await viewer.receive_json_from())["seq"] for _ in range(count)]
+        seqs = [(await viewer.receive_json_from(timeout=5))["seq"] for _ in range(count)]
         assert seqs == list(range(count))
-        assert await viewer.receive_json_from() == {"done": count}
+        assert await viewer.receive_json_from(timeout=5) == {"done": count}
     await disconnect(*viewers)
 
 

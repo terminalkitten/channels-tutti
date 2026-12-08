@@ -38,6 +38,7 @@ dev = [
   "granian",
   "websockets",
   "channels-redis>=4.2,<5",
+  "async-timeout",
   "pytest-cov",
   "coverage[toml]",
   "dokk[format,search,serve]>=0.0.5 ; python_full_version >= '3.11'",

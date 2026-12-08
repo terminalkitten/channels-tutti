@@ -134,7 +134,7 @@ async def test_stream(layer: Any) -> None:
     count = 200
     viewers = [await connect("/ws/stream/llm/") for _ in range(3)]
     await viewers[1].send_json_to({"count": count})
-    seen = [[await v.receive_json_from() for _ in range(count + 1)] for v in viewers]
+    seen = [[await v.receive_json_from(timeout=5) for _ in range(count + 1)] for v in viewers]
     for viewer in viewers:
         assert await viewer.receive_nothing()
         await viewer.disconnect()
