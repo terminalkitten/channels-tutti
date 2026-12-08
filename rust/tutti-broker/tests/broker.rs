@@ -384,6 +384,20 @@ async fn recv_skips_expired_messages() {
 }
 
 #[tokio::test]
+async fn duplicate_recv_req_id_is_refused() {
+    let b = broker(&[]).await;
+    let mut c = b.client("p!").await;
+    c.send(recv(1, "a")).await;
+    assert_eq!(c.err(recv(1, "b")).await, ErrorCode::BadFrame);
+    let mut s = b.client("s!").await;
+    s.ok(send(1, "b", b"x")).await;
+    s.ok(send(2, "a", b"y")).await;
+    assert_eq!(c.recv().await, result(1, b"y"));
+    c.quiet().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn recv_cancel_removes_the_waiter() {
     let b = broker(&[]).await;
     let mut rx = b.client("rx!").await;

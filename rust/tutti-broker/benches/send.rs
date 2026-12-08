@@ -40,6 +40,7 @@ fn send(c: &mut Criterion) {
         b.iter(|| {
             assert!(state
                 .recv(&conn, 1, black_box("asgi.worker").into())
+                .unwrap()
                 .is_none());
             state
                 .send(black_box("asgi.worker").into(), TTL, &payload)

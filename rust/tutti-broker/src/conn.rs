@@ -429,8 +429,12 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
                 )
             } else {
                 match state.recv(conn, req_id, channel) {
-                    Some(payload) => Frame::RecvResult { req_id, payload },
-                    None => return Ok(None),
+                    Ok(Some(payload)) => Frame::RecvResult { req_id, payload },
+                    Ok(None) => return Ok(None),
+                    Err(ErrorCode::BadFrame) => {
+                        err(req_id, ErrorCode::BadFrame, "req_id is already waiting")
+                    }
+                    Err(code) => ok_or_err(req_id, Err(code)),
                 }
             }
         }

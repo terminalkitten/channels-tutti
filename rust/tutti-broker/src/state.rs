@@ -357,8 +357,12 @@ impl State {
         let now = Instant::now();
         let mut ch = self.channels.entry(channel).or_default();
         while let Some(waiter) = ch.waiters.pop_front() {
-            if waiter.conn.waits().remove(&waiter.req_id).is_none() {
-                continue;
+            {
+                let mut waits = waiter.conn.waits();
+                if waits.get(&waiter.req_id) != Some(ch.key()) {
+                    continue;
+                }
+                waits.remove(&waiter.req_id);
             }
             let frame = || {
                 encode(&Frame::RecvResult {
@@ -397,19 +401,28 @@ impl State {
     }
 
     /// RECV on a normal channel: a message now, or `None` after registering a waiter.
-    pub fn recv(&self, conn: &Arc<Conn>, req_id: u32, channel: String) -> Option<Bytes> {
+    /// `BadFrame` if `req_id` is already waiting.
+    pub fn recv(
+        &self,
+        conn: &Arc<Conn>,
+        req_id: u32,
+        channel: String,
+    ) -> Result<Option<Bytes>, ErrorCode> {
+        if conn.waits().contains_key(&req_id) {
+            return Err(ErrorCode::BadFrame);
+        }
         let mut ch = self.channels.entry(channel).or_default();
         let (payload, freed) = ch.pop_live(Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
         if payload.is_some() {
-            return payload;
+            return Ok(payload);
         }
         conn.waits().insert(req_id, ch.key().clone());
         ch.waiters.push_back(Waiter {
             conn: conn.clone(),
             req_id,
         });
-        None
+        Ok(None)
     }
 
     pub fn recv_cancel(&self, conn: &Conn, req_id: u32) {
@@ -762,9 +775,9 @@ mod tests {
             Err(ErrorCode::ChannelFull)
         );
         let (c, _rx) = conn(&s, "p!");
-        assert_eq!(s.recv(&c, 1, "q".into()).unwrap(), "1");
-        assert_eq!(s.recv(&c, 2, "q".into()).unwrap(), "2");
-        assert!(s.recv(&c, 3, "q".into()).is_none());
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "1");
+        assert_eq!(s.recv(&c, 2, "q".into()).unwrap().unwrap(), "2");
+        assert!(s.recv(&c, 3, "q".into()).unwrap().is_none());
     }
 
     fn delivered(rx: &mut mpsc::Receiver<Bytes>) -> Vec<(Vec<String>, Bytes)> {
@@ -872,7 +885,7 @@ mod tests {
     fn disconnect_cleans_up_waiters_and_procs() {
         let s = state(10);
         let (c, _rx) = conn(&s, "p!");
-        assert!(s.recv(&c, 1, "q".into()).is_none());
+        assert!(s.recv(&c, 1, "q".into()).unwrap().is_none());
         assert_eq!(s.sizes(), (1, 1, 0));
         s.on_disconnect(&c);
         assert_eq!(s.sizes(), (0, 0, 0));
@@ -883,8 +896,8 @@ mod tests {
         let s = state(10);
         let (a, mut rx_a) = conn(&s, "a!");
         let (b, mut rx_b) = conn(&s, "b!");
-        assert!(s.recv(&a, 1, "q".into()).is_none());
-        assert!(s.recv(&b, 2, "q".into()).is_none());
+        assert!(s.recv(&a, 1, "q".into()).unwrap().is_none());
+        assert!(s.recv(&b, 2, "q".into()).unwrap().is_none());
         s.recv_cancel(&a, 1);
         s.send("q".into(), MIN, &Bytes::from_static(b"x")).unwrap();
         assert!(rx_a.try_recv().is_err());
@@ -933,9 +946,9 @@ mod tests {
         let (a, _rx_a) = conn(&s, "a!");
         let (b, mut rx_b) = conn(&s, "b!");
         while a.push(|| Bytes::from_static(b"filler")) {}
-        assert!(s.recv(&a, 1, "q".into()).is_none());
-        assert!(s.recv(&a, 2, "r".into()).is_none());
-        assert!(s.recv(&b, 3, "q".into()).is_none());
+        assert!(s.recv(&a, 1, "q".into()).unwrap().is_none());
+        assert!(s.recv(&a, 2, "r".into()).unwrap().is_none());
+        assert!(s.recv(&b, 3, "q".into()).unwrap().is_none());
         s.send("q".into(), MIN, &Bytes::from_static(b"x")).unwrap();
         assert!(a.closed.is_cancelled(), "RECV 1 is lost: a must reconnect");
         assert!(matches!(
@@ -944,7 +957,7 @@ mod tests {
         ));
 
         let (c, _rx_c) = conn(&s, "c!");
-        assert!(s.recv(&c, 4, "q".into()).is_none());
+        assert!(s.recv(&c, 4, "q".into()).unwrap().is_none());
         while c.push(|| Bytes::from_static(b"filler")) {}
         s.flush().unwrap();
         assert!(c.closed.is_cancelled(), "no room for ERR flushed");
@@ -1025,7 +1038,7 @@ mod tests {
             Err(ErrorCode::LimitExceeded)
         );
         let (c, _rx) = conn(&s, "c!");
-        assert_eq!(s.recv(&c, 1, "q".into()).unwrap(), "123");
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "123");
         s.send("q".into(), MIN, &Bytes::from_static(b"45")).unwrap();
         s.flush().unwrap();
         assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);

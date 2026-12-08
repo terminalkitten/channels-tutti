@@ -21,7 +21,7 @@ for you.
 - Integer fields may use any msgpack unsigned int encoding whose value fits the field type. Senders use the smallest encoding.
 - Strings are msgpack str (UTF-8). `payload` and `nonce` are msgpack bin.
 - `max_frame_length`: default 1 MiB (configurable on the broker, announced in WELCOME). Oversized frames make the receiver close the connection with GOODBYE `too_large`.
-- `req_id`: a u32 chosen by the client, unique among the client's in-flight requests. It wraps around.
+- `req_id`: a u32 chosen by the client, unique among the client's in-flight requests. It wraps around. A RECV reusing the `req_id` of a RECV still waiting gets ERR `bad_frame`.
 
 ## 2. Handshake
 
