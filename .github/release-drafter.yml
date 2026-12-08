@@ -12,14 +12,9 @@ categories:
     labels: [documentation]
   - title: Maintenance
     labels: [dependencies, ci, chore]
+include-pre-releases: true
 change-template: "- $TITLE (#$NUMBER)"
 exclude-labels: [skip-changelog]
-version-resolver:
-  major:
-    labels: [breaking]
-  minor:
-    labels: [enhancement]
-  default: patch
 template: |
   $CHANGES
 

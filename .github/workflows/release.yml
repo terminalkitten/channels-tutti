@@ -1,8 +1,8 @@
 name: Release
 
 # Publishing a GitHub release (the Release Drafter draft) builds every artifact; publishing
-# waits for approval of the `release` environment. `vX.Y.Z-rc.N` tags publish to TestPyPI
-# and only dry-run crates.io.
+# waits for approval of the `release` environment. A `vX.Y.Z-rc.N` release publishes too:
+# pip and cargo only install it when asked for, and the Docker image doesn't move `latest`.
 on:
   release:
     types: [published]
@@ -16,19 +16,15 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    outputs:
-      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: version
-        name: The tag matches workspace.package.version
+      - name: The tag matches workspace.package.version
         run: |
           version=$(sed -nE '/^\[workspace.package\]/,/^\[/ s/^version = "(.*)"/\1/p' Cargo.toml)
           tag="${GITHUB_REF_NAME#v}"
           if [ "$tag" != "$version" ]; then
             echo "tag $GITHUB_REF_NAME doesn't match workspace version $version" >&2; exit 1
           fi
-          case "$tag" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT";; *) echo "prerelease=false" >> "$GITHUB_OUTPUT";; esac
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
@@ -117,7 +113,6 @@ jobs:
 
   docker:
     needs: verify
-    if: needs.verify.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -136,9 +131,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/tutti-broker
-          tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=latest
+          # latest=auto: only a final release moves `latest`.
+          tags: type=semver,pattern={{version}}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -160,28 +154,19 @@ jobs:
           pattern: "{wheels-*,sdist}"
           path: dist
           merge-multiple: true
-      - if: needs.verify.outputs.prerelease == 'true'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          repository-url: https://test.pypi.org/legacy/
-      - if: needs.verify.outputs.prerelease == 'false'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   publish-crates:
-    needs: [verify, publish-pypi]
+    needs: publish-pypi
     runs-on: ubuntu-latest
     environment: release
     permissions:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.verify.outputs.prerelease == 'true'
-        run: cargo publish --dry-run --locked -p tutti-protocol -p tutti-broker
-      - if: needs.verify.outputs.prerelease == 'false'
-        id: auth
+      - id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - if: needs.verify.outputs.prerelease == 'false'
-        env:
+      - env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         # Cargo publishes both in dependency order and waits for the index in between.
         run: cargo publish --locked -p tutti-protocol -p tutti-broker
