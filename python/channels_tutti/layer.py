@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
-import weakref
 from collections.abc import Iterable
 from typing import Any
 
@@ -47,10 +45,6 @@ class TuttiLayer(BaseChannelLayer):
         self._ttl_ms = int(expiry * 1000)
         if not 0 < self._ttl_ms < 2**32:
             raise ValueError(f"expiry must be between 0.001 and 4294967 seconds, not {expiry}")
-        # An LRU of 4096 names covers a process's live consumers; failures aren't cached.
-        # The proxy keeps the cache from holding the layer alive.
-        check = functools.partial(BaseChannelLayer.require_valid_channel_name, weakref.proxy(self))
-        self._checked_channel = functools.lru_cache(maxsize=4096)(check)
         self._client = Client(
             self.hosts,
             tls=tls,
@@ -74,20 +68,13 @@ class TuttiLayer(BaseChannelLayer):
     def _wire(self, name: str) -> str:
         return name if "!" in name else self._wire_prefix + name
 
-    def require_valid_channel_name(self, name: str, receive: bool = False) -> bool:
-        """Channels' check, cached per name: a consumer receives on one channel again and again."""
-        if not isinstance(name, str):
-            return super().require_valid_channel_name(name, receive)
-        return self._checked_channel(name, receive)
-
     async def send(self, channel: str, message: dict[str, Any]) -> None:
         assert isinstance(message, dict), "message is not a dict"  # noqa: S101 (as channels_redis)
-        self.require_valid_channel_name(channel)
         assert "__asgi_channel__" not in message  # noqa: S101
         await self._client.send(self._wire(channel), message, self._ttl_ms)
 
     async def receive(self, channel: str) -> dict[str, Any]:
-        self.require_valid_channel_name(channel)
+        # The Rust client checks the name: no regex on the hot path.
         if "!" in channel:
             assert self._client.owns(channel), "Wrong client prefix"  # noqa: S101
         wire = self._wire(channel)

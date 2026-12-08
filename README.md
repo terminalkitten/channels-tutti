@@ -119,7 +119,11 @@ volumes:
    drops, the broker keeps its messages for a short grace period and replays them on
    reconnect. Messages already written to the dropped socket but never read are lost,
    not resent, so nothing arrives twice.
-6. `new_channel` raises `ValueError` for a prefix that isn't a valid channel name.
+6. `send` and `receive` check names in Rust, not with Channels' regex, to keep it off
+   the hot path. Bad characters raise the same `TypeError`, but the length limit is
+   255 with the prefix, not 100. Call `layer.require_valid_channel_name(name)` for
+   Channels' exact check.
+7. `new_channel` raises `ValueError` for a prefix that isn't a valid channel name.
    channels_redis accepts it and fails later, when the channel is used.
 
 ## Develop

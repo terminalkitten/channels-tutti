@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `call_soon_threadsafe` for every receive a group DELIVER completes, instead of one
   each. A process with 625 waiting group members takes about 5× more deliveries per
   second.
-- Channel names that passed Channels' name check are remembered (the last 4,096), so a
-  consumer's repeated `receive` skips the regex. Failed names are checked every time.
+- `send` and `receive` no longer run Channels' name regex: the Rust client checks the
+  name and raises the same `TypeError`. Names up to 255 characters with the prefix are
+  accepted there. `require_valid_channel_name` still gives Channels' exact check.
 - A `receive` for a message already queued returns it directly, without creating and
   awaiting an asyncio future: about 420 ns instead of 900 ns.
 

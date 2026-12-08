@@ -1,7 +1,5 @@
 import asyncio
-import gc
 import time
-import weakref
 
 import pytest
 from channels.exceptions import ChannelFull
@@ -109,9 +107,12 @@ async def test_reserved_message_key_is_refused(tutti_layer):
 
 
 async def test_invalid_names_raise_type_error(tutti_layer):
-    for _ in range(2):  # a failed check isn't cached
-        with pytest.raises(TypeError, match="Channel name must be"):
-            await tutti_layer.send("bad name", {"type": "x"})
+    with pytest.raises(TypeError, match="Channel name must be"):
+        await tutti_layer.send("bad name", {"type": "x"})
+    with pytest.raises(TypeError, match="Channel name must be"):
+        await tutti_layer.receive("bad name")
+    with pytest.raises(TypeError, match="Channel name must be"):
+        tutti_layer.require_valid_channel_name("bad name")
     with pytest.raises(TypeError):
         await tutti_layer.send(["not", "a", "str"], {"type": "x"})
     with pytest.raises(TypeError):
@@ -185,15 +186,3 @@ def test_out_of_range_expiry_fails_at_construction(expiry):
 def test_empty_channel_capacity_is_not_reported_as_a_broker_override(caplog):
     TuttiLayer(hosts=["unix:///nonexistent"], channel_capacity={})
     assert "enforced by the Tutti broker" not in caplog.text
-
-
-def test_name_cache_does_not_keep_the_layer_alive():
-    layer = TuttiLayer(hosts=["unix:///nonexistent"])
-    layer.require_valid_channel_name("worker")
-    ref = weakref.ref(layer)
-    del layer
-    gc.disable()
-    try:
-        assert ref() is None
-    finally:
-        gc.enable()

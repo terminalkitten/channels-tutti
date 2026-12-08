@@ -223,9 +223,11 @@ fn check_channel(name: &str) -> PyResult<()> {
     if is_valid_channel(name) {
         Ok(())
     } else {
-        Err(PyValueError::new_err(format!(
-            "invalid channel name {name:?}"
-        )))
+        // Channels' TypeError and message, as `require_valid_channel_name` raises it.
+        Err(PyTypeError::new_err(
+            "Channel name must be a valid unicode string with length < 100 containing only \
+             ASCII alphanumerics, hyphens, underscores, or periods.",
+        ))
     }
 }
 
@@ -312,9 +314,11 @@ impl Client {
         self.core().proc_key()
     }
 
-    /// True if `channel` is a specific channel of this process.
-    fn owns(&self, channel: &str) -> bool {
-        self.core().owns(channel)
+    /// True if `channel` is a specific channel of this process. Raises Channels'
+    /// `TypeError` for an invalid name.
+    fn owns(&self, channel: &str) -> PyResult<bool> {
+        check_channel(channel)?;
+        Ok(self.core().owns(channel))
     }
 
     #[pyo3(signature = (prefix = "specific"))]
