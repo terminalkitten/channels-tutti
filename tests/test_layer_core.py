@@ -178,4 +178,4 @@ def test_out_of_range_expiry_fails_at_construction(expiry):
 
 def test_empty_channel_capacity_is_not_reported_as_a_broker_override(caplog):
     TuttiLayer(hosts=["unix:///nonexistent"], channel_capacity={})
-    assert "enforced by the Tutti broker" not in caplog.text
+    assert "enforced by the tutti broker" not in caplog.text

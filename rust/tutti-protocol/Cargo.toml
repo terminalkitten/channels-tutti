@@ -1,6 +1,6 @@
 [package]
 name = "tutti-protocol"
-description = "Wire protocol for the Tutti channel layer broker"
+description = "Wire protocol for the tutti channel layer broker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

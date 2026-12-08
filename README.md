@@ -1,8 +1,8 @@
-![Tutti: a fast Rust-powered channel layer for Django Channels](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/.github/banner.png)
+![tutti: a fast Rust-powered channel layer for Django Channels](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/.github/banner.png)
 
-# Tutti
+# tutti
 
-**Tutti: a fast Rust-powered channel layer for Django Channels.**
+**tutti: a fast Rust-powered channel layer for Django Channels.**
 
 A Rust broker plus a Python client, talking over a small length-prefixed
 msgpack protocol on TCP or Unix sockets. A drop-in replacement for
@@ -36,7 +36,7 @@ Static binaries for Linux (musl) and macOS are attached to each
 ```sh
 just testproject            # broker + chat demo at http://127.0.0.1:8000/chat/lobby/
 just testproject daphne     # the same on Daphne; also granian
-# then open http://127.0.0.1:8000/demo/?peer=8001 for a live chat at scale, with Tutti's numbers
+# then open http://127.0.0.1:8000/demo/?peer=8001 for a live chat at scale, with tutti's numbers
 ```
 
 ![The live chat demo: 10 member sockets over two server processes, 100 bot messages/s, 2.5 ms p50 latency](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/docs/img/demo.png)
@@ -72,7 +72,7 @@ A systemd unit:
 
 ```ini
 [Unit]
-Description=Tutti channel layer broker
+Description=tutti channel layer broker
 After=network.target
 
 [Service]
@@ -113,7 +113,7 @@ volumes:
    broker flags (`--group-expiry`, `--capacity PATTERN=N`, `--default-capacity`).
 3. Drop Redis-only options (`symmetric_encryption_keys`, `sentinel_kwargs`, …): use
    mTLS for encryption.
-4. Deploy app and broker together: processes on Redis and on Tutti don't see each
+4. Deploy app and broker together: processes on Redis and on tutti don't see each
    other's messages.
 
 ## Differences from channels_redis

@@ -1,6 +1,6 @@
 use clap::Parser;
 
-/// Tutti broker: a fast channel layer backend for Django Channels.
+/// tutti broker: a fast channel layer backend for Django Channels.
 #[derive(Debug, Parser)]
 #[command(name = "tutti-broker", version)]
 pub struct Config {

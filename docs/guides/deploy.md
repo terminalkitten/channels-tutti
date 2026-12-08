@@ -17,7 +17,7 @@ broker logs a warning about it. See [Security](security.md).
 
 ```ini
 [Unit]
-Description=Tutti channel layer broker
+Description=tutti channel layer broker
 After=network.target
 
 [Service]

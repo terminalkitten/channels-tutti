@@ -85,7 +85,7 @@ def broker_args(
         args += ["--group-expiry", str(group_expiry)]
     for pattern, n in (channel_capacity or {}).items():
         if not isinstance(pattern, str):
-            raise TypeError("the Tutti broker takes glob patterns, not compiled regexes")
+            raise TypeError("the tutti broker takes glob patterns, not compiled regexes")
         wire = f"{prefix}.{pattern}" if prefix else pattern
         args += ["--capacity", f"{wire}={n}"]
     return args

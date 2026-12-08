@@ -1,5 +1,5 @@
-# Tutti documentation, built with dokk: just docs / uv run dokk build
-title = "Tutti"
+# tutti documentation, built with dokk: just docs / uv run dokk build
+title = "tutti"
 description = "A fast Rust-powered channel layer for Django Channels."
 site_url = "https://terminalkitten.github.io/channels-tutti/"
 content_dir = "docs"

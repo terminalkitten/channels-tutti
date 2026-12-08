@@ -15,7 +15,7 @@ _BROKER_DEFAULTS = {"capacity": 100, "channel_capacity": None, "group_expiry": 8
 
 
 class TuttiLayer(BaseChannelLayer):
-    """Drop-in for channels_redis' RedisChannelLayer, backed by a Tutti broker.
+    """Drop-in for channels_redis' RedisChannelLayer, backed by a tutti broker.
 
     The broker enforces ``group_expiry``, ``capacity`` and ``channel_capacity``; set them there.
     """
@@ -58,7 +58,7 @@ class TuttiLayer(BaseChannelLayer):
         overrides = [name for name, value in settings.items() if value != _BROKER_DEFAULTS[name]]
         if overrides:
             logger.warning(
-                "%s are enforced by the Tutti broker: set them there too "
+                "%s are enforced by the tutti broker: set them there too "
                 "(--group-expiry, --default-capacity, --capacity)",
                 ", ".join(overrides),
             )

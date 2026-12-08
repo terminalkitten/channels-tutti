@@ -1,7 +1,7 @@
 # Upstream: channels_redis test suite
 
 The reference suite (PLAN.md §10.2) is channels_redis's own test suite, ported to run against
-both Tutti and channels_redis.
+both tutti and channels_redis.
 
 - Repo: https://github.com/django/channels_redis
 - Tag: `4.3.0` (newest 4.x release tag)
@@ -43,13 +43,13 @@ Status values: `ported`, `ported (adapted: reason)`, `not applicable: reason`, `
 | test_core.py | `test_process_local_send_receive` | ported |
 | test_core.py | `test_multi_send_receive` | ported |
 | test_core.py | `test_reject_bad_channel` | ported |
-| test_core.py | `test_reject_bad_client_prefix` | xfail: deviation #8 (Tutti raises `ValueError`, not `AssertionError`) |
+| test_core.py | `test_reject_bad_client_prefix` | xfail: deviation #8 (tutti raises `ValueError`, not `AssertionError`) |
 | test_core.py | `test_groups_basic` | ported |
 | test_core.py | `test_groups_channel_full` | ported |
 | test_core.py | `test_groups_multiple_hosts` | ported (adapted: one host/broker instead of 10 Redis databases; sharding across Redis hosts is channels_redis-specific, the group assertions are unchanged) |
 | test_core.py | `test_groups_same_prefix` | ported |
 | test_core.py | `test_groups_multiple_hosts_performance` | ported (adapted: one host/broker instead of 10 Redis databases; same channel counts and timeouts) |
-| test_core.py | `test_group_send_capacity` | xfail: deviation #1 (Tutti drops the oldest message on a full specific channel, so the receiver gets messages 2-4, not 1-3) |
+| test_core.py | `test_group_send_capacity` | xfail: deviation #1 (tutti drops the oldest message on a full specific channel, so the receiver gets messages 2-4, not 1-3) |
 | test_core.py | `test_group_send_capacity_multiple_channels` | xfail: deviation #1 (same: drop-oldest in the receiving process instead of dropping the new message) |
 | test_core.py | `test_repeated_group_send_with_async_to_sync` | ported |
 | test_core.py | `test_receive_cancel` | ported (adapted: upstream's non-strict `xfail` (refs #348) removed; it passes on Redis 7 + redis-py 8 (upstream also built the layer without `hosts`, so it hit port 6379)) |
@@ -61,7 +61,7 @@ Status values: `ported`, `ported (adapted: reason)`, `not applicable: reason`, `
 | test_core.py | `test_message_expiry__group_send__one_channel_expires_message` | ported (adapted: upstream's non-strict `xfail` ("Fails with timeout", refs #348) removed; it passes on Redis 7 + redis-py 8) |
 | test_core.py | `test_default_group_key_format` | not applicable: tests channels_redis's private `_group_key()` Redis key format |
 | test_core.py | `test_custom_group_key_format` | not applicable: tests channels_redis's private `_group_key()` Redis key format |
-| test_core.py | `test_receive_buffer_respects_capacity` | not applicable: tests channels_redis's private `receive_buffer` queue object (Tutti's local queue is in Rust and covered by `tests/test_expiry_capacity.py`) |
+| test_core.py | `test_receive_buffer_respects_capacity` | not applicable: tests channels_redis's private `receive_buffer` queue object (tutti's local queue is in Rust and covered by `tests/test_expiry_capacity.py`) |
 
 ## tests/test_pubsub.py → test_pubsub.py
 
@@ -77,24 +77,24 @@ Status values: `ported`, `ported (adapted: reason)`, `not applicable: reason`, `
 | test_pubsub.py | `test_receive_on_non_owned_general_channel` | ported (adapted: sends and expects `{"type": "message.1"}` instead of the bare string `"message.1"`; the channel layer spec and the core Redis layer accept only dict messages) |
 | test_pubsub.py | `test_random_reset__channel_name` | ported |
 | test_pubsub.py | `test_loop_instance_channel_layer_reference` | not applicable: tests the pub/sub layer's private per-loop `_get_layer()` proxy |
-| test_pubsub.py | `test_serialize` | not applicable: tests the exact msgpack bytes of the pub/sub layer's `serialize()` hook (Tutti serializes in Rust, no hook: deviation #4) |
-| test_pubsub.py | `test_deserialize` | not applicable: tests the pub/sub layer's `deserialize()` hook (Tutti serializes in Rust, no hook: deviation #4) |
+| test_pubsub.py | `test_serialize` | not applicable: tests the exact msgpack bytes of the pub/sub layer's `serialize()` hook (tutti serializes in Rust, no hook: deviation #4) |
+| test_pubsub.py | `test_deserialize` | not applicable: tests the pub/sub layer's `deserialize()` hook (tutti serializes in Rust, no hook: deviation #4) |
 | test_pubsub.py | `test_multi_event_loop_garbage_collection` | not applicable: tests the pub/sub layer's private per-loop `_layers` dict |
 | test_pubsub.py | `test_proxied_methods_coroutine_check` | ported |
 | test_pubsub.py | `test_receive_hang` | ported |
-| test_pubsub.py | `test_auto_reconnect` | not applicable: closes redis-py connections via private `_shards[0]._redis`; Tutti's reconnect is covered by `tests/test_reconnect.py` |
+| test_pubsub.py | `test_auto_reconnect` | not applicable: closes redis-py connections via private `_shards[0]._redis`; tutti's reconnect is covered by `tests/test_reconnect.py` |
 | test_pubsub.py | `test_discard_before_add` | ported |
 
 ## tests/test_serializers.py
 
 | File | Test | Status |
 |---|---|---|
-| test_serializers.py | `test_refuse_to_register_bad_serializers` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
-| test_serializers.py | `test_raise_error_for_unregistered_serializer` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
-| test_serializers.py | `test_register_custom_serializer` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
-| test_serializers.py | `test_serialize` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
-| test_serializers.py | `test_deserialize` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
-| test_serializers.py | `test_serialization_encrypted` | not applicable: tests channels_redis's serializer registry and serializer classes (Tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_refuse_to_register_bad_serializers` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_raise_error_for_unregistered_serializer` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_register_custom_serializer` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_serialize` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_deserialize` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
+| test_serializers.py | `test_serialization_encrypted` | not applicable: tests channels_redis's serializer registry and serializer classes (tutti has no serializer hook: deviation #4) |
 
 ## tests/test_utils.py
 

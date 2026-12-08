@@ -1,6 +1,6 @@
 [package]
 name = "tutti-broker"
-description = "Broker for Tutti, a fast Django Channels channel layer"
+description = "Broker for tutti, a fast Django Channels channel layer"
 readme = "README.md"
 keywords = ["django", "channels", "websocket", "broker"]
 categories = ["network-programming"]

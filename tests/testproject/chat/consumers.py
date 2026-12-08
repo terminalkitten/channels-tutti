@@ -137,7 +137,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         """Drops the broker connection for a while; the broker buffers what's sent meanwhile."""
         client = getattr(self.channel_layer, "_client", None)
         if client is None:
-            await self.notify("Only the Tutti layer can drop its broker connection.")
+            await self.notify("Only the tutti layer can drop its broker connection.")
             return
         await client._reconnect(DROP_SECONDS)
         pid = os.getpid()

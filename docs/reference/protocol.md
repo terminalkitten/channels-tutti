@@ -1,11 +1,11 @@
 ---
 title: Wire protocol
-description: The frames between a Tutti client and the broker, for writing your own client.
+description: The frames between a tutti client and the broker, for writing your own client.
 sidebar:
   order: 2
 ---
 
-Tutti clients and the broker speak this protocol over TCP, TLS or a Unix socket.
+tutti clients and the broker speak this protocol over TCP, TLS or a Unix socket.
 
 :::note
 You only need this page to write a client of your own. The Django layer handles the protocol

@@ -1,6 +1,6 @@
 ---
 title: Migrate from channels_redis
-description: What to change, and where Tutti behaves differently.
+description: What to change, and where tutti behaves differently.
 sidebar:
   order: 3
 ---
@@ -17,7 +17,7 @@ sidebar:
 :::
 
 :::caution
-Processes on Redis and on Tutti don't see each other's messages. Switch every process at once.
+Processes on Redis and on tutti don't see each other's messages. Switch every process at once.
 :::
 
 ## Differences

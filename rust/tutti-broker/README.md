@@ -1,6 +1,6 @@
 # tutti-broker
 
-The broker for [Tutti](https://github.com/terminalkitten/channels-tutti), a fast
+The broker for [tutti](https://github.com/terminalkitten/channels-tutti), a fast
 channel layer for Django Channels. Install it next to the `channels-tutti` layer:
 
 ```sh

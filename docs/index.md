@@ -1,9 +1,9 @@
 ---
-title: Tutti
+title: tutti
 description: A fast Rust-powered channel layer for Django Channels.
 ---
 
-Tutti is a Rust broker plus a Python client, talking over a small length-prefixed msgpack
+tutti is a Rust broker plus a Python client, talking over a small length-prefixed msgpack
 protocol on TCP or Unix sockets. It's a drop-in replacement for `channels_redis`: Django code
 doesn't change, only `CHANNEL_LAYERS` does.
 
@@ -14,7 +14,7 @@ Early development. The first release, 0.1.0-rc.2, is coming up.
 ::linkbutton[Get started]{href="getting-started/index.md"}
 ::linkbutton[Migrate from channels_redis]{href="guides/migrating.md" variant="secondary"}
 
-## Why Tutti
+## Why tutti
 
 ::::cards
 :::card[Low latency]{href="reference/benchmarks.md"}
@@ -42,6 +42,6 @@ Install, configure and try the chat demo.
 systemd, Docker and mTLS.
 :::
 :::card[Migrate from channels_redis]{href="guides/migrating.md"}
-What to change, and how Tutti differs.
+What to change, and how tutti differs.
 :::
 ::::

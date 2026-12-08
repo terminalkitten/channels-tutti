@@ -6,7 +6,7 @@ build-backend = "maturin"
 
 [project]
 name = "channels-tutti-broker"
-description = "The Tutti broker binary, for the channels-tutti channel layer"
+description = "The tutti broker binary, for the channels-tutti channel layer"
 readme = "README.md"
 license = "BSD-3-Clause"
 dynamic = ["version"]

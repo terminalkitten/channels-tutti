@@ -63,7 +63,7 @@ From a checkout, with Rust, [uv](https://docs.astral.sh/uv/) and [just](https://
 1. Start the broker and two app processes: `just testproject`. Add `daphne` or `granian` to
    use that server instead of uvicorn.
 2. Open the chat room at <http://127.0.0.1:8000/chat/lobby/>.
-3. Open <http://127.0.0.1:8000/demo/?peer=8001> for a live chat at scale, with Tutti's numbers.
+3. Open <http://127.0.0.1:8000/demo/?peer=8001> for a live chat at scale, with tutti's numbers.
 :::
 
 ::image[The live chat demo: 10 member sockets over two server processes, 100 bot messages/s, 2.5 ms p50 latency]{src="../img/demo.png"}

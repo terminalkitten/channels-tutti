@@ -31,7 +31,7 @@
 #
 # Changes from upstream (details per test in UPSTREAM.md): the layer comes from the
 # ``channel_layer`` / ``make_layer`` fixtures instead of ``RedisPubSubChannelLayer(...)``, and
-# runs against Tutti, the core Redis layer and the Redis pub/sub layer; ``@pytest.mark.asyncio``
+# runs against tutti, the core Redis layer and the Redis pub/sub layer; ``@pytest.mark.asyncio``
 # is dropped (asyncio_mode=auto); tests of pub/sub internals and serializers are not ported.
 
 import asyncio

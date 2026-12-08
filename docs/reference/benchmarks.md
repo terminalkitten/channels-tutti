@@ -1,15 +1,15 @@
 ---
 title: Benchmarks
-description: "Tutti against channels_redis and its pub/sub layer: latency, throughput and fan-out."
+description: "tutti against channels_redis and its pub/sub layer: latency, throughput and fan-out."
 sidebar:
   order: 3
 ---
 
-Tutti 0.1.0-rc.2 (pre-release build) against channels_redis 4.3: `RedisChannelLayer` (redis) and
+tutti 0.1.0-rc.2 (pre-release build) against channels_redis 4.3: `RedisChannelLayer` (redis) and
 `RedisPubSubChannelLayer` (redis-pubsub).
 
 - Apple silicon, 10 CPUs, macOS 26.7, Python 3.13. Redis 7 in Docker on the same machine; the
-  Tutti broker on a Unix socket.
+  tutti broker on a Unix socket.
 - Every layer has `capacity` 100,000, and each scenario starts from an empty broker or database.
 
 :::note
@@ -18,7 +18,7 @@ don't read the numbers as absolutes.
 :::
 
 :::tip[In short]
-- **Latency:** Tutti's median is about 20× lower than redis and 3.5× lower than redis-pubsub.
+- **Latency:** tutti's median is about 20× lower than redis and 3.5× lower than redis-pubsub.
 - **Throughput:** 18,913 messages/s against 1,297 for redis, with no duplicate deliveries.
 - **Fan-out:** 1.6× to 38× faster than redis, and faster than redis-pubsub in every row.
 :::
@@ -40,7 +40,7 @@ One sender and one receiver on a specific channel, each message received before 
 | redis-pubsub | 1 KiB | 264 | 798 | 2,888 |
 | redis-pubsub | 16 KiB | 300 | 1,562 | 4,282 |
 
-Tutti's median is about 20× lower than redis and about 3.5× lower than redis-pubsub.
+tutti's median is about 20× lower than redis and about 3.5× lower than redis-pubsub.
 
 ## Throughput
 
@@ -54,7 +54,7 @@ per second counts unique messages.
 | redis-pubsub | n/a: no competing consumers | |
 
 With several consumers on one normal channel, channels_redis delivered many messages more than
-once. Tutti delivers each message once.
+once. tutti delivers each message once.
 
 ## Group fan-out
 
@@ -82,10 +82,10 @@ sends 10 `group_send`s; the time runs until every member has every message.
 | redis-pubsub | 10,000 | 4 | 604,777 | 25,000 |
 | redis-pubsub | 10,000 | 16 | 632,089 | 6,250 |
 
-- Tutti is 1.6× to 38× faster than redis, and faster than redis-pubsub in every row.
+- tutti is 1.6× to 38× faster than redis, and faster than redis-pubsub in every row.
 - The 1,000-member, 16-process row varies a lot between runs for every layer: each process has
   only about 60 members, so start-up dominates.
 - redis-pubsub is at most once: a process that isn't subscribed yet, or falls behind, misses
   messages. Members give up after 10 s and count them as lost.
-- Tutti also delivers at most once, but keeps a disconnected process's messages for a short grace
+- tutti also delivers at most once, but keeps a disconnected process's messages for a short grace
   period and replays them when it reconnects.

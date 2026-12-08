@@ -90,7 +90,7 @@ bench *args:
 redis:
     docker compose -f docker-compose.dev.yml up -d --wait redis
 
-# Also run the tests on channels_redis, as the reference for Tutti's behaviour (needs just redis)
+# Also run the tests on channels_redis, as the reference for tutti's behaviour (needs just redis)
 test-redis *args:
     TUTTI_TEST_REDIS=1 uv run pytest {{ args }}
 

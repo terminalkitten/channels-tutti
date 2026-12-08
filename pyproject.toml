@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "channels-tutti"
-description = "Tutti: a fast Rust-powered channel layer for Django Channels"
+description = "tutti: a fast Rust-powered channel layer for Django Channels"
 readme = "README.md"
 license = "BSD-3-Clause"
 dynamic = ["version"]

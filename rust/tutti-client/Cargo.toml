@@ -1,6 +1,6 @@
 [package]
 name = "tutti-client"
-description = "Rust client for Tutti, exposed to Python as channels_tutti.core"
+description = "Rust client for tutti, exposed to Python as channels_tutti.core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
