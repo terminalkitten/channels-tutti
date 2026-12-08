@@ -267,8 +267,8 @@ impl Client {
             let result = core.receive(channel.clone()).await;
             Python::attach(|py| {
                 let landing = Landing {
-                    core: core.clone(),
-                    channel: channel.clone(),
+                    core,
+                    channel,
                     future: fut,
                     result: Mutex::new(Some(result)),
                 };
