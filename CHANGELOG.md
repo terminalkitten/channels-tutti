@@ -28,7 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LengthDelimitedCodec` returned by `codec()`, and `is_too_large` is gone: match
   `CodecError::TooLarge`. `Frame`, `ErrorCode` and `DecodeError` are `#[non_exhaustive]`.
   `expiry_deadline` is hidden from the docs, as it isn't part of the protocol.
-- `tutti-broker`: the library exports only `Server` and `Config`.
+- `tutti-broker`: the library exports only `Server`, `Config`, and `Config`'s `Listen` and
+  `LogFormat` enums. An invalid `--listen` or `--log-format` fails while the arguments are
+  parsed.
+- `tutti-broker`: group sends fan out from a snapshot of the group, rebuilt after members
+  join or leave, without holding the group's lock, and copy the payload once for all normal
+  members. A 10,000-member group send is about 5× faster in the micro-benchmarks.
+- `tutti-broker`: connections wait on their own shutdown token and one idle timer, replies
+  skip the timer when the outbound queue has room, and TCP and Unix connections use owned
+  read and write halves.
+- Release builds use fat LTO and one codegen unit.
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 
