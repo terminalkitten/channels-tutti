@@ -25,7 +25,13 @@ jobs:
           version=$(sed -nE '/^\[workspace.package\]/,/^\[/ s/^version = "(.*)"/\1/p' Cargo.toml)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT";; *) echo "prerelease=false" >> "$GITHUB_OUTPUT";; esac
-      - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+          # Nothing to draft until `just release-prep` sets a version that isn't published yet.
+          published=$(gh release view "v$version" --json isDraft --jq '.isDraft == false' 2>/dev/null || echo false)
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.version.outputs.published != 'true'
+        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
         with:
           version: ${{ steps.version.outputs.version }}
           prerelease: ${{ steps.version.outputs.prerelease }}
