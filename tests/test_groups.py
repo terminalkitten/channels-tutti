@@ -4,7 +4,7 @@ import pytest
 
 
 async def nothing_on(layer, channel, timeout=0.3):
-    with pytest.raises(TimeoutError):
+    with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(layer.receive(channel), timeout)
 
 

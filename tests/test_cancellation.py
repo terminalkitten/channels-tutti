@@ -50,7 +50,7 @@ async def test_cancelling_under_load_loses_nothing(tutti_layer_factory):
 
     try:
         await asyncio.wait_for(asyncio.gather(send_all(), receive_with_cancels()), 30)
-    except TimeoutError:
+    except asyncio.TimeoutError:
         missing = sorted(set(range(n)) - set(got))
         raise AssertionError(
             f"{len(got)} received, missing {missing[:20]}, {receiver.stats()}"
@@ -96,4 +96,4 @@ async def test_cancelling_some_receivers_of_a_group_send_loses_nothing(tutti_lay
         *(asyncio.wait_for(tutti_layer.receive(c), 0.2) for c in channels),
         return_exceptions=True,
     )
-    assert all(isinstance(r, TimeoutError) for r in leftovers), "nothing delivered twice"
+    assert all(isinstance(r, asyncio.TimeoutError) for r in leftovers), "nothing delivered twice"

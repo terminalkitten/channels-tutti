@@ -34,7 +34,7 @@ async def test_process_away_briefly_loses_no_messages(tutti_layer_factory):
 
         try:
             await asyncio.wait_for(receive_round(), 5)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             missing = sorted(set(range(start, sent)) - set(got))
             raise AssertionError(f"missing {missing}") from None
         assert got == list(range(start, sent)), "every message, in order"

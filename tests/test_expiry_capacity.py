@@ -36,7 +36,7 @@ async def test_group_membership_expires(tutti_layer_factory):
     await layer.group_add("room", "worker")
     await asyncio.sleep(2.1)  # expiry rounds up to the next whole second
     await layer.group_send("room", {"type": "m"})
-    with pytest.raises(TimeoutError):
+    with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(layer.receive("worker"), 0.3)
 
 

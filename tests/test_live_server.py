@@ -104,11 +104,11 @@ async def test_chat_across_processes_survives_a_broker_restart(servers):
                 for ws in clients:
                     await texts(ws, 1, timeout=0.5)
                 break
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 continue
         await asyncio.sleep(0.5)
         for ws in clients:
-            with contextlib.suppress(TimeoutError):
+            with contextlib.suppress(asyncio.TimeoutError):
                 while True:
                     await asyncio.wait_for(ws.recv(), 0.1)
 

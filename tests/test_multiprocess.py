@@ -30,7 +30,7 @@ async def fan_out(layer, idx, n):
     got = await asyncio.wait_for(receiving, 30)
     try:
         extra = await asyncio.wait_for(layer.receive(channel), 0.5)
-    except TimeoutError:
+    except asyncio.TimeoutError:
         extra = None
     say(got=[[m["from"], m["i"]] for m in got], extra=extra)
 
