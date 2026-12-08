@@ -56,3 +56,6 @@ fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/Cargo.lock
+
+# Benchmark runs (bench_layer.py --save)
+bench/results/
