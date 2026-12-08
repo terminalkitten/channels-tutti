@@ -37,8 +37,7 @@ class TuttiLayer(BaseChannelLayer):
         connect_timeout: float = 5.0,
     ) -> None:
         super().__init__(expiry=expiry, capacity=capacity, channel_capacity=channel_capacity)
-        if not isinstance(prefix, str):
-            raise TypeError("prefix must be a str")
+        assert isinstance(prefix, str), "Prefix must be unicode"  # noqa: S101 (as channels_redis)
         self.hosts = [hosts] if isinstance(hosts, str) else list(hosts)
         self.prefix = prefix
         self.group_expiry = group_expiry
