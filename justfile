@@ -22,9 +22,9 @@ check:
     uv run ty check
     uv run pytest
 
-# Serve the docs site at http://127.0.0.1:8002/ (needs Python 3.11+)
+# Serve the docs site at http://127.0.0.1:8012/ (needs Python 3.11+)
 docs:
-    uv run dokk serve
+    uv run dokk serve --port 8012
 
 # Format and autofix Rust and Python
 fmt:
