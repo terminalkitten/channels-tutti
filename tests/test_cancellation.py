@@ -67,3 +67,34 @@ async def test_cancelled_local_receive_keeps_the_message(tutti_layer):
         task.cancel()
     await tutti_layer.send(channel, {"type": "m"})
     assert await asyncio.wait_for(tutti_layer.receive(channel), 2) == {"type": "m"}
+
+
+async def test_cancelling_some_receivers_of_a_group_send_loses_nothing(tutti_layer):
+    # One DELIVER lands on many waiting receives in one batch; cancelling some of them
+    # around the landing must neither lose nor duplicate a message, and keeps order.
+    channels = [await tutti_layer.new_channel() for _ in range(300)]
+    for channel in channels:
+        await tutti_layer.group_add("crowd", channel)
+    got: dict[str, list[int]] = {c: [] for c in channels}
+    for i in range(3):
+        tasks = {c: asyncio.ensure_future(tutti_layer.receive(c)) for c in channels}
+        await asyncio.sleep(0)
+        await tutti_layer.group_send("crowd", {"type": "m", "i": i})
+        for n, channel in enumerate(channels):
+            if n % 3 == 0:
+                tasks[channel].cancel()
+            if n % 50 == 0:
+                await asyncio.sleep(0)
+        for channel, task in tasks.items():
+            with contextlib.suppress(asyncio.CancelledError):
+                got[channel].append((await task)["i"])
+        for channel in channels:
+            if len(got[channel]) == i:
+                message = await asyncio.wait_for(tutti_layer.receive(channel), 2)
+                got[channel].append(message["i"])
+    assert all(seen == [0, 1, 2] for seen in got.values()), got
+    leftovers = await asyncio.gather(
+        *(asyncio.wait_for(tutti_layer.receive(c), 0.2) for c in channels),
+        return_exceptions=True,
+    )
+    assert all(isinstance(r, TimeoutError) for r in leftovers), "nothing delivered twice"

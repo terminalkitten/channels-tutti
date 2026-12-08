@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -71,27 +72,18 @@ fn to_py(err: Error) -> PyErr {
     }
 }
 
-#[pyclass(frozen)]
+/// A receive result on its way to its future. Dropped without landing (the loop closed),
+/// its message goes back to the front of its channel.
 struct Landing {
     core: Arc<client::Client>,
     channel: String,
     future: Py<PyAny>,
-    result: Mutex<Option<Result<Bytes, Error>>>,
+    result: Option<Result<Bytes, Error>>,
 }
 
 impl Landing {
-    fn take(&self) -> Option<Result<Bytes, Error>> {
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-}
-
-#[pymethods]
-impl Landing {
-    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
-        let Some(result) = self.take() else {
+    fn land(&mut self, py: Python<'_>) -> PyResult<()> {
+        let Some(result) = self.result.take() else {
             return Ok(());
         };
         let future = self.future.bind(py);
@@ -111,8 +103,104 @@ impl Landing {
 
 impl Drop for Landing {
     fn drop(&mut self) {
-        if let Some(Ok(payload)) = self.take() {
+        if let Some(Ok(payload)) = self.result.take() {
             self.core.put_back(&self.channel, payload);
+        }
+    }
+}
+
+/// Lands receive results on one event loop in batches: the first result of a batch
+/// schedules one `Drain` with `call_soon_threadsafe`; results arriving before it runs
+/// join its batch. A group DELIVER to many waiting receivers costs one GIL hand-off.
+struct Lander {
+    event_loop: Py<PyAny>,
+    queue: Mutex<LanderQueue>,
+}
+
+#[derive(Default)]
+struct LanderQueue {
+    landings: Vec<Landing>,
+    scheduled: bool,
+}
+
+impl Lander {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LanderQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(self: &Arc<Self>, landing: Landing) {
+        {
+            let mut q = self.lock();
+            q.landings.push(landing);
+            if std::mem::replace(&mut q.scheduled, true) {
+                return;
+            }
+        }
+        Python::attach(|py| {
+            let drain = Drain {
+                lander: self.clone(),
+                ran: AtomicBool::new(false),
+            };
+            // On error the loop is closed, and dropping `drain` puts the batch back.
+            let _ = self
+                .event_loop
+                .call_method1(py, intern!(py, "call_soon_threadsafe"), (drain,));
+        });
+    }
+
+    /// Takes the batch and lets the next result schedule a new `Drain`.
+    fn take(&self) -> Vec<Landing> {
+        let mut q = self.lock();
+        q.scheduled = false;
+        std::mem::take(&mut q.landings)
+    }
+}
+
+thread_local! {
+    // ponytail: one loop per thread; a thread alternating loops just batches less.
+    static LANDER: std::cell::RefCell<Option<Arc<Lander>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn lander_for(event_loop: &Bound<'_, PyAny>) -> Arc<Lander> {
+    LANDER.with_borrow_mut(|slot| match slot {
+        Some(lander) if lander.event_loop.is(event_loop) => lander.clone(),
+        _ => {
+            let lander = Arc::new(Lander {
+                event_loop: event_loop.clone().unbind(),
+                queue: Mutex::default(),
+            });
+            *slot = Some(lander.clone());
+            lander
+        }
+    })
+}
+
+#[pyclass(frozen)]
+struct Drain {
+    lander: Arc<Lander>,
+    ran: AtomicBool,
+}
+
+#[pymethods]
+impl Drain {
+    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        self.ran.store(true, Ordering::Relaxed);
+        let mut first_err = None;
+        for mut landing in self.lander.take() {
+            if let Err(e) = landing.land(py) {
+                first_err.get_or_insert(e);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        // Never ran (the loop closed first): no other Drain is scheduled, so the whole
+        // batch is ours, and dropping it puts the messages back.
+        if !self.ran.load(Ordering::Relaxed) {
+            drop(self.lander.take());
         }
     }
 }
@@ -275,17 +363,15 @@ impl Client {
             };
             return Ok(future);
         }
-        let (fut, ev) = (future.clone().unbind(), event_loop.unbind());
+        let lander = lander_for(&event_loop);
+        let fut = future.clone().unbind();
         let task = runtime::handle().spawn(async move {
             let result = core.receive(channel.clone()).await;
-            Python::attach(|py| {
-                let landing = Landing {
-                    core,
-                    channel,
-                    future: fut,
-                    result: Mutex::new(Some(result)),
-                };
-                let _ = ev.call_method1(py, intern!(py, "call_soon_threadsafe"), (landing,));
+            lander.push(Landing {
+                core,
+                channel,
+                future: fut,
+                result: Some(result),
             });
         });
         future.call_method1(
