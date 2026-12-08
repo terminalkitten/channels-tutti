@@ -76,7 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `just bench`: criterion benches and the layer scenarios against channels_redis;
   results in `docs/BENCHMARKS.md`.
 - Packaging: the `channels-tutti-broker` wheel and the `broker` extra, a distroless
-  Docker image, the release workflow, `just release-prep` and `docs/RELEASING.md`.
+  Docker image, the release workflow and `just release-prep`.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
   layers.
 
