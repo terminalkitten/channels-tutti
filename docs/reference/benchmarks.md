@@ -11,8 +11,17 @@ Tutti 0.1.0-rc.2 (pre-release build) against channels_redis 4.3: `RedisChannelLa
 - Apple silicon, 10 CPUs, macOS 26.7, Python 3.13. Redis 7 in Docker on the same machine; the
   Tutti broker on a Unix socket.
 - Every layer has `capacity` 100,000, and each scenario starts from an empty broker or database.
-- The machine had other work running (load average about 7). Compare layers within this run;
-  don't read the numbers as absolutes.
+
+:::note
+The machine had other work running (load average about 7). Compare layers within this run;
+don't read the numbers as absolutes.
+:::
+
+:::tip[In short]
+- **Latency:** Tutti's median is about 20× lower than redis and 3.5× lower than redis-pubsub.
+- **Throughput:** 18,913 messages/s against 1,297 for redis, with no duplicate deliveries.
+- **Fan-out:** 1.6× to 38× faster than redis, and faster than redis-pubsub in every row.
+:::
 
 ## Latency
 

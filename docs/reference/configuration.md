@@ -41,9 +41,13 @@ CHANNEL_LAYERS = {
 : Seconds to wait for the broker when connecting. Default: `5.0`.
 
 `group_expiry`, `channel_capacity`
-: Accepted for compatibility with channels_redis. The broker enforces them: set
-  `--group-expiry` and `--capacity` there. The layer logs a warning when they differ from the
-  defaults.
+: Accepted for compatibility with channels_redis. The layer logs a warning when they differ from
+  the defaults.
+
+:::tip
+The broker enforces `group_expiry` and `channel_capacity`: set `--group-expiry` and `--capacity`
+on the broker instead.
+:::
 
 ## Broker flags
 
@@ -104,4 +108,4 @@ Every flag also reads an environment variable, shown in brackets.
 : `text` or `json`. Default: `text`.
 
 `--disable-flush` [`TUTTI_DISABLE_FLUSH`]
-: Reject `flush()` calls, for production.
+: Reject `flush()` calls. Set it in production.

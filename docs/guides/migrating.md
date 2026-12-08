@@ -5,6 +5,7 @@ sidebar:
   order: 3
 ---
 
+:::steps
 1. Install `channels-tutti` and run a broker.
 2. Change `BACKEND` to `channels_tutti.TuttiLayer` and `hosts` to the broker's
    address. `prefix`, `expiry` and `capacity` keep working. Move `group_expiry`,
@@ -12,8 +13,12 @@ sidebar:
    broker flags (`--group-expiry`, `--capacity PATTERN=N`, `--default-capacity`).
 3. Drop Redis-only options (`symmetric_encryption_keys`, `sentinel_kwargs`, …): use
    mTLS for encryption.
-4. Deploy app and broker together: processes on Redis and on Tutti don't see each
-   other's messages.
+4. Deploy app and broker together.
+:::
+
+:::caution
+Processes on Redis and on Tutti don't see each other's messages. Switch every process at once.
+:::
 
 ## Differences
 

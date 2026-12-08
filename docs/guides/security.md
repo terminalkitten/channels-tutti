@@ -15,8 +15,10 @@ decided by the transport:
 - **TCP with mTLS**: only clients presenting a certificate signed by the CA given in
   `--tls-client-ca`.
 
-There is no shared-secret authentication. Plain TCP has no protection at all:
-anyone who can reach the port can read and send every message.
+:::danger
+There is no shared-secret authentication. Plain TCP has no protection at all: anyone who can
+reach the port can read and send every message.
+:::
 
 ## Deployment recipes
 
@@ -64,8 +66,11 @@ CHANNEL_LAYERS = {
   alternative name matching `server_name`, or the host in `hosts`.
 - Client certificates need `clientAuth`.
 - Without `--tls-client-ca`, any client can connect, and TLS only encrypts the traffic.
-- The broker logs a warning when it listens on a non-loopback TCP address without TLS.
-  Never do that outside a trusted network.
+
+:::caution
+The broker logs a warning when it listens on a non-loopback TCP address without TLS. Never do
+that outside a trusted network.
+:::
 
 ## Resource limits
 
@@ -89,6 +94,8 @@ A connected client is trusted with these limits, all configurable (`tutti-broker
   channel and join any group. Isolate projects with separate brokers, not prefixes.
 - Nothing is written to disk: a broker restart loses queued messages.
 
+:::note[Reporting a vulnerability]
 Report vulnerabilities privately through GitHub's
 [private vulnerability reporting](https://github.com/terminalkitten/channels-tutti/security/advisories/new),
 not in a public issue.
+:::
