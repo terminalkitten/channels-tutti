@@ -75,9 +75,7 @@ class TuttiLayer(BaseChannelLayer):
     async def receive(self, channel: str) -> dict[str, Any]:
         self.require_valid_channel_name(channel)
         if "!" in channel:
-            assert self.non_local_name(channel).endswith(self._client.proc_key), (  # noqa: S101
-                "Wrong client prefix"
-            )
+            assert self._client.owns(channel), "Wrong client prefix"  # noqa: S101
         wire = self._wire(channel)
         future = self._client.receive(wire)
         try:
