@@ -9,7 +9,7 @@ use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::mpsc;
 use tutti_protocol::names::split_specific;
-use tutti_protocol::{decode, encode, encode_deliver, ErrorCode, Frame};
+use tutti_protocol::{decode, deliver_len, encode, encode_deliver, ErrorCode, Frame};
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -26,6 +26,8 @@ pub struct Limits {
     pub max_groups_per_conn: usize,
     /// Payload bytes buffered across all queues and grace buffers.
     pub max_queued_bytes: usize,
+    /// Largest frame the codec writes; DELIVERs are split to fit.
+    pub max_frame_length: usize,
 }
 
 impl Default for Limits {
@@ -40,6 +42,7 @@ impl Default for Limits {
             max_members_per_group: 100_000,
             max_groups_per_conn: 100_000,
             max_queued_bytes: 512 << 20,
+            max_frame_length: tutti_protocol::DEFAULT_MAX_FRAME_LENGTH as usize,
         }
     }
 }
@@ -558,9 +561,10 @@ impl State {
 
     fn push_deliver<S: AsRef<str>>(&self, conn: &Conn, local_ids: &[S], payload: &[u8]) {
         let proc_key = conn.proc_key.as_str();
-        // Encodes (copies) the payload once per process; write header and
-        // payload as separate Bytes if profiling shows it (Phase 6).
-        if !conn.push(|| encode_deliver(local_ids, payload)) {
+        self.deliver_chunks(local_ids, payload.len(), |ids| {
+            if conn.push(|| encode_deliver(ids, payload)) {
+                return;
+            }
             let n = self
                 .metrics
                 .dropped_slow_consumer
@@ -572,6 +576,54 @@ impl State {
                     "slow consumer: dropped DELIVER"
                 );
             }
+        });
+    }
+
+    /// The DELIVERs for kept `(local_ids, payload)`, split to fit `max_frame_length`.
+    pub fn encode_kept(&self, kept: &Kept) -> Vec<Bytes> {
+        let mut out = Vec::with_capacity(kept.len());
+        for (local_ids, payload) in kept {
+            self.deliver_chunks(local_ids, payload.len(), |ids| {
+                out.push(encode_deliver(ids, payload));
+            });
+        }
+        out
+    }
+
+    /// Calls `each` with runs of `local_ids` whose DELIVER fits `max_frame_length`. Ids
+    /// that don't fit even alone are dropped.
+    fn deliver_chunks<S: AsRef<str>>(
+        &self,
+        local_ids: &[S],
+        payload_len: usize,
+        mut each: impl FnMut(&[S]),
+    ) {
+        let max = self.limits.max_frame_length;
+        if deliver_len(local_ids, payload_len) <= max {
+            return each(local_ids);
+        }
+        let none: &[&str] = &[];
+        // The ids array's header grows by at most 4 bytes.
+        let empty = deliver_len(none, payload_len) + 4;
+        let (mut start, mut size) = (0, empty);
+        for (i, id) in local_ids.iter().enumerate() {
+            if deliver_len(&[id.as_ref()], payload_len) > max {
+                crate::metrics::inc(&self.metrics.dropped_too_large);
+                if start < i {
+                    each(&local_ids[start..i]);
+                }
+                (start, size) = (i + 1, empty);
+                continue;
+            }
+            let cost = deliver_len(&[id.as_ref()], 0) - deliver_len(none, 0);
+            if size + cost > max && start < i {
+                each(&local_ids[start..i]);
+                (start, size) = (i, empty);
+            }
+            size += cost;
+        }
+        if start < local_ids.len() {
+            each(&local_ids[start..]);
         }
     }
 
@@ -828,6 +880,35 @@ mod tests {
                 payload: Bytes::from_static(b"x")
             }
         );
+    }
+
+    #[test]
+    fn delivers_are_split_to_fit_max_frame_length() {
+        let s = State::new(Limits {
+            max_frame_length: 200,
+            ..Limits::default()
+        });
+        let (c, mut rx) = conn(&s, "p!");
+        let ids: Vec<String> = (0..40).map(|i| format!("{i:0>20}")).collect();
+        for id in &ids {
+            s.group_add(&c, "g", &format!("x.p!{id}")).unwrap();
+        }
+        s.group_send("g", MIN, &Bytes::from_static(b"hi"));
+        let mut got = vec![];
+        while let Ok(frame) = rx.try_recv() {
+            assert!(frame.len() <= 200, "{}", frame.len());
+            let Ok(Frame::Deliver { local_ids, .. }) = decode(&frame) else {
+                panic!()
+            };
+            got.extend(local_ids);
+        }
+        got.sort();
+        assert_eq!(got, ids);
+
+        s.send("x.p!a".into(), MIN, &Bytes::from(vec![0; 300]))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(s.metrics.dropped_too_large.load(Ordering::Relaxed), 1);
     }
 
     #[test]

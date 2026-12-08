@@ -15,8 +15,8 @@ use tutti_protocol::names::{
     is_valid_wire_group as is_valid_group,
 };
 use tutti_protocol::{
-    codec, decode, encode, encode_deliver, goodbye, is_too_large, peek_opcode, DecodeError,
-    ErrorCode, Frame, MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
+    codec, decode, encode, goodbye, is_too_large, peek_opcode, DecodeError, ErrorCode, Frame,
+    MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
 };
 
 use crate::metrics;
@@ -122,10 +122,7 @@ where
         let _ = sink.send(goodbye(goodbye::PROC_KEY_IN_USE)).await;
         return;
     };
-    let replay: Vec<Bytes> = kept
-        .iter()
-        .map(|(local_ids, payload)| encode_deliver(local_ids, payload))
-        .collect();
+    let replay = state.encode_kept(&kept);
     drop(kept);
     let welcome = encode(&Frame::Welcome {
         server_id: opts.server_id.clone(),
@@ -149,6 +146,16 @@ where
             metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
         }
     };
+    // The codec refuses these; they'd fail the write and come back forever.
+    let max = opts.max_frame_length as usize;
+    let fitting = state.clone();
+    let fits = move |frame: &Bytes| {
+        let fits = frame.len() <= max;
+        if !fits {
+            metrics::inc(&fitting.metrics.dropped_too_large);
+        }
+        fits
+    };
     // Writes the kept DELIVERs first, then the queue. On a write error, hands back the
     // frames none of which reached the socket, and its queue, so undelivered DELIVERs can
     // go to the grace buffer.
@@ -156,6 +163,7 @@ where
         let mut rx = rx;
         let mut batch = replay;
         loop {
+            batch.retain(&fits);
             batch.iter().for_each(&count);
             if let Err(unwritten) = write_batch(&mut sink, &batch).await {
                 batch.drain(..unwritten);

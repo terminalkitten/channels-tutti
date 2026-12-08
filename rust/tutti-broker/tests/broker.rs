@@ -780,3 +780,40 @@ async fn shutdown_says_goodbye() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn group_send_too_large_for_one_frame_is_split() {
+    let b = broker(&["--max-frame-length", "1024"]).await;
+    let mut c = b.client("p!").await;
+    let mut sender = b.client("s!").await;
+    let ids: Vec<String> = (0..100).map(|i| format!("{i:0>30}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        c.ok(group_add(i as u32, "g", &format!("x.p!{id}"))).await;
+    }
+    sender.ok(group_send(1, "g", b"live")).await;
+    assert_eq!(delivered_ids(&mut c, 100).await, ids);
+
+    // Kept for a process that's away, then replayed.
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sender.ok(group_send(2, "g", b"kept")).await;
+    let mut c = b.client("p!").await;
+    assert_eq!(delivered_ids(&mut c, 100).await, ids);
+    assert_eq!(
+        c.call(Frame::Ping { nonce: 1 }).await,
+        Frame::Pong { nonce: 1 }
+    );
+    b.shutdown().await;
+}
+
+async fn delivered_ids(c: &mut Client, n: usize) -> Vec<String> {
+    let mut got = vec![];
+    while got.len() < n {
+        let Frame::Deliver { local_ids, .. } = c.recv().await else {
+            panic!()
+        };
+        got.extend(local_ids);
+    }
+    got.sort();
+    got
+}

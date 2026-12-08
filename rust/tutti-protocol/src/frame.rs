@@ -294,6 +294,33 @@ pub fn encode_deliver<S: AsRef<str>>(local_ids: &[S], payload: &[u8]) -> Bytes {
     Bytes::from(w.0)
 }
 
+/// Length of `encode_deliver(local_ids, payload)` for a payload of `payload_len` bytes,
+/// without encoding it.
+pub fn deliver_len<S: AsRef<str>>(local_ids: &[S], payload_len: usize) -> usize {
+    let array = match local_ids.len() {
+        0..=15 => 1,
+        16..=0xffff => 3,
+        _ => 5,
+    };
+    let str = |n: usize| {
+        n + match n {
+            0..=31 => 1,
+            32..=0xff => 2,
+            0x100..=0xffff => 3,
+            _ => 5,
+        }
+    };
+    let bin = payload_len
+        + match payload_len {
+            0..=0xff => 2,
+            0x100..=0xffff => 3,
+            _ => 5,
+        };
+    let ids: usize = local_ids.iter().map(|id| str(id.as_ref().len())).sum();
+    // fixarray(3), then DELIVER as uint8 (0xcc 0x84).
+    3 + array + ids + bin
+}
+
 fn len_u32(n: usize) -> u32 {
     u32::try_from(n).expect("lengths are bounded by max_frame_length")
 }
@@ -664,6 +691,15 @@ mod tests {
         #[test]
         fn encode_decode_identity(f in frame()) {
             roundtrip(f);
+        }
+
+        #[test]
+        fn deliver_len_matches_encoding(
+            ids in proptest::collection::vec("[a-z]{0,300}", 0..40),
+            payload_len in prop_oneof![0usize..300, 65_000usize..70_000],
+        ) {
+            let payload = vec![0; payload_len];
+            prop_assert_eq!(deliver_len(&ids, payload_len), encode_deliver(&ids, &payload).len());
         }
 
         #[test]

@@ -85,6 +85,7 @@ impl Server {
                 max_members_per_group: config.max_members_per_group,
                 max_groups_per_conn: config.max_groups_per_conn,
                 max_queued_bytes: config.max_queued_bytes,
+                max_frame_length: config.max_frame_length as usize,
             })),
             opts: Arc::new(ConnOpts {
                 server_id,
