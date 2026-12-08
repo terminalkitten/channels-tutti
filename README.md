@@ -37,6 +37,12 @@ just testproject daphne     # the same on Daphne; also granian
 # then open http://127.0.0.1:8000/demo/?peer=8001 for a live chat at scale, with Tutti's numbers
 ```
 
+![The live chat demo: 10 member sockets over two server processes, 100 bot messages/s, 2.5 ms p50 latency](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/docs/img/demo.png)
+
+A burst of 1,000 messages reaches every member at over 11,000 deliveries/s, with none lost:
+
+![The demo after a 1,000-message burst](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/docs/img/demo-burst.png)
+
 ## Configure
 
 ```python
