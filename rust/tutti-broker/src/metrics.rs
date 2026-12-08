@@ -46,6 +46,12 @@ pub fn inc(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Increments `counter`; the new total when it's worth a log line (1, 2, 4, 8, ...).
+pub fn inc_sampled(counter: &AtomicU64) -> Option<u64> {
+    let total = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    total.is_power_of_two().then_some(total)
+}
+
 /// The metrics in Prometheus' text format.
 pub fn render(state: &State) -> String {
     let m = &state.metrics;
@@ -142,12 +148,17 @@ pub async fn serve(listener: TcpListener, state: Arc<State>, token: Cancellation
             () = token.cancelled() => return,
             a = listener.accept() => a,
         };
-        let Ok((mut stream, _)) = accepted else {
-            continue;
+        let mut stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                crate::server::accept_failed(e).await;
+                continue;
+            }
         };
         let state = state.clone();
         tokio::spawn(async move {
-            let _ = answer(&mut stream, &state).await;
+            let answered = answer(&mut stream, &state);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), answered).await;
         });
     }
 }
@@ -156,12 +167,7 @@ async fn answer(stream: &mut tokio::net::TcpStream, state: &State) -> io::Result
     let mut buf = [0u8; 4096];
     let mut seen = 0;
     while seen < buf.len() {
-        let n = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            stream.read(&mut buf[seen..]),
-        )
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let n = stream.read(&mut buf[seen..]).await?;
         if n == 0 {
             break;
         }
@@ -178,4 +184,43 @@ async fn answer(stream: &mut tokio::net::TcpStream, state: &State) -> io::Result
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(body.as_bytes()).await?;
     stream.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn sampled_logs_start_with_the_first() {
+        let c = AtomicU64::new(0);
+        let logged: Vec<_> = (0..5).map(|_| inc_sampled(&c)).collect();
+        assert_eq!(logged, [Some(1), Some(2), None, Some(4), None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_scrapers_are_cut_off() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|_| unreachable!());
+        let addr = listener.local_addr().unwrap_or_else(|_| unreachable!());
+        let state = Arc::new(State::new(Default::default()));
+        tokio::spawn(serve(listener, state, CancellationToken::new()));
+        let stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .unwrap_or_else(|_| unreachable!());
+        let (mut read, mut write) = stream.into_split();
+        tokio::spawn(async move {
+            for _ in 0..100 {
+                if write.write_all(b"x").await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+        });
+        let mut buf = [0u8; 64];
+        let closed = tokio::time::timeout(Duration::from_secs(10), read.read(&mut buf)).await;
+        assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    }
 }

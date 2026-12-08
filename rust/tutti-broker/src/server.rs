@@ -233,6 +233,7 @@ impl Server {
         let (state, token2) = (self.state.clone(), token.clone());
         tracker.spawn(async move {
             let mut tick = tokio::time::interval(SWEEP_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     () = token2.cancelled() => return,
@@ -265,13 +266,9 @@ impl Server {
 fn admit(slots: &Arc<Semaphore>, state: &State) -> Option<OwnedSemaphorePermit> {
     let permit = slots.clone().try_acquire_owned().ok();
     if permit.is_none() {
-        let n = state
-            .metrics
-            .refused_connections
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if (n + 1).is_power_of_two() {
+        if let Some(total) = crate::metrics::inc_sampled(&state.metrics.refused_connections) {
             tracing::warn!(
-                refused_total = n + 1,
+                refused_total = total,
                 "at --max-connections, refused a connection"
             );
         }
@@ -293,7 +290,7 @@ fn exposure(addr: SocketAddr, tls: bool, mtls: bool) -> Option<&'static str> {
     })
 }
 
-async fn accept_failed(e: io::Error) {
+pub(crate) async fn accept_failed(e: io::Error) {
     tracing::warn!(error = %e, "accept failed");
     tokio::time::sleep(Duration::from_millis(100)).await;
 }

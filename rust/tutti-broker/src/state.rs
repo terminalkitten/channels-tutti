@@ -692,14 +692,10 @@ impl State {
             if conn.push_expiring(|| encode_deliver(ids, payload), Some(expires)) {
                 return;
             }
-            let n = self
-                .metrics
-                .dropped_slow_consumer
-                .fetch_add(1, Ordering::Relaxed);
-            if n.is_power_of_two() {
+            if let Some(total) = crate::metrics::inc_sampled(&self.metrics.dropped_slow_consumer) {
                 tracing::warn!(
                     proc_key,
-                    dropped_total = n + 1,
+                    dropped_total = total,
                     "slow consumer: dropped DELIVER"
                 );
             }
