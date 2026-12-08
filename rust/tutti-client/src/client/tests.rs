@@ -169,6 +169,54 @@ async fn handshake_times_out() {
         .unwrap();
 }
 
+async fn next_ping(peer: &mut Peer) -> tokio::time::Instant {
+    loop {
+        if let Some(Frame::Ping { .. }) = recv(peer).await {
+            return tokio::time::Instant::now();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_override_never_exceeds_the_brokers() {
+    let cfg = Config {
+        heartbeat_ms: Some(60_000),
+        ..config()
+    };
+    let (_client, mut conns) = start(cfg, 64 * 1024);
+    let mut peer = accept(&mut conns, 1000, DEFAULT_MAX_FRAME_LENGTH).await;
+    let first = next_ping(&mut peer).await;
+    let second = next_ping(&mut peer).await;
+    assert_eq!(second - first, Duration::from_millis(1000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn zero_heartbeat_is_clamped() {
+    let (_client, mut conns) = start(config(), 64 * 1024);
+    let mut peer = accept(&mut conns, 0, DEFAULT_MAX_FRAME_LENGTH).await;
+    let first = next_ping(&mut peer).await;
+    let second = next_ping(&mut peer).await;
+    assert_eq!(second - first, super::MIN_HEARTBEAT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn broker_max_frame_length_is_capped() {
+    use tokio::io::AsyncWriteExt;
+    let (client, mut conns) = start(config(), 64 * 1024);
+    let mut peer = accept(&mut conns, 10_000, u32::MAX).await;
+    client.wait_up().await.unwrap();
+    assert_eq!(
+        client.max_frame_length.load(Ordering::Relaxed),
+        super::MAX_FRAME_LENGTH_CEILING
+    );
+    let over = super::MAX_FRAME_LENGTH_CEILING + 1;
+    peer.get_mut().write_all(&over.to_be_bytes()).await.unwrap();
+    timeout(Duration::from_secs(1), conns.recv())
+        .await
+        .expect("an oversized frame must end the connection")
+        .unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_broker_times_out() {
     let (client, mut conns) = start(config(), 64 * 1024);

@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: refuses to start on a Unix socket a running broker answers on, creates the
   socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
 
+### Fixed
+
+- The client reads while it writes: a broker that stops reading can no longer stall
+  deliveries, and a write blocked for 3 heartbeats drops the connection.
+- The client handshake (CHALLENGE to WELCOME) is bounded by `connect_timeout`.
+- The client's heartbeat is never slower than the broker's and at least 100 ms. It takes
+  a broker's `max_frame_length` up to 64 MiB.
+
 ## [0.1.0-rc.2] - 2026-12-08
 
 ### Changed

@@ -26,6 +26,9 @@ mod tests;
 const OUTBOUND_CAPACITY: usize = 10_000;
 /// Most queued frames written per flush.
 const WRITE_BATCH: usize = 256;
+/// The largest `max_frame_length` taken from a broker's WELCOME.
+const MAX_FRAME_LENGTH_CEILING: u32 = 64 * 1024 * 1024;
+const MIN_HEARTBEAT: Duration = Duration::from_millis(100);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const BACKOFF_BASE: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
@@ -39,7 +42,7 @@ pub struct Config {
     /// Capacity of each local (specific) channel; the oldest message is dropped when full.
     pub local_capacity: usize,
     pub connect_timeout: Duration,
-    /// Overrides the heartbeat interval announced by the broker.
+    /// Lowers the heartbeat interval announced by the broker (at least 100 ms).
     pub heartbeat_ms: Option<u32>,
     /// TLS for `tcp://` hosts.
     pub tls: Option<crate::tls::Tls>,
@@ -810,12 +813,16 @@ impl Link<'_> {
             max_frame_length,
             heartbeat_ms,
         } = welcome;
+        let max_frame_length = max_frame_length.min(MAX_FRAME_LENGTH_CEILING);
         framed
             .codec_mut()
             .set_max_frame_length(max_frame_length as usize);
-        let heartbeat = Duration::from_millis(u64::from(
-            self.cfg.heartbeat_ms.unwrap_or(heartbeat_ms).max(1),
-        ));
+        // Never slower than the broker's: it drops a client silent for 3 of its own.
+        let heartbeat_ms = self
+            .cfg
+            .heartbeat_ms
+            .map_or(heartbeat_ms, |ms| ms.min(heartbeat_ms));
+        let heartbeat = Duration::from_millis(u64::from(heartbeat_ms)).max(MIN_HEARTBEAT);
         let Some(client) = self.client.upgrade() else {
             return "client dropped".into();
         };
