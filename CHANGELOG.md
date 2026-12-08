@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `tutti-broker`: a grace buffer bigger than `--outbound-capacity` lost everything past
+  the outbound queue's capacity on replay.
+
 ## [0.1.0-rc.1] - 2026-12-08
 
 ### Added

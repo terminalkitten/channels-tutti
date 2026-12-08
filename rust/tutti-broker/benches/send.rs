@@ -14,7 +14,7 @@ fn send(c: &mut Criterion) {
     let mut g = c.benchmark_group("send");
     let state = State::new(Limits::default());
     let (tx, mut rx) = mpsc::channel(1 << 16);
-    let conn = state.register("p0!".into(), tx).unwrap();
+    let (conn, _) = state.register("p0!".into(), tx).unwrap();
     let payload = Bytes::from(vec![7u8; 64]);
     let specific = "asgi.specific.p0!0123456789abcdef0123456789abcdef";
 

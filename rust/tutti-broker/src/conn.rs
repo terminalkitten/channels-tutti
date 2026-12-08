@@ -16,8 +16,8 @@ use tutti_protocol::names::{
     is_valid_wire_group as is_valid_group,
 };
 use tutti_protocol::{
-    codec, decode, encode, goodbye, is_too_large, peek_opcode, DecodeError, ErrorCode, Frame,
-    MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
+    codec, decode, encode, encode_deliver, goodbye, is_too_large, peek_opcode, DecodeError,
+    ErrorCode, Frame, MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
 };
 
 use crate::metrics;
@@ -114,10 +114,15 @@ where
         return;
     }
     let (tx, rx) = mpsc::channel(opts.outbound_capacity);
-    let Some(conn) = state.register(proc_key, tx) else {
+    let Some((conn, kept)) = state.register(proc_key, tx) else {
         let _ = sink.send(goodbye(goodbye::PROC_KEY_IN_USE)).await;
         return;
     };
+    let replay: Vec<Bytes> = kept
+        .iter()
+        .map(|(local_ids, payload)| encode_deliver(local_ids, payload))
+        .collect();
+    drop(kept);
     let welcome = encode(&Frame::Welcome {
         server_id: opts.server_id.clone(),
         max_frame_length: opts.max_frame_length,
@@ -125,6 +130,7 @@ where
     });
     if sink.send(welcome).await.is_err() {
         state.on_disconnect(&conn);
+        state.keep_unsent(&conn.proc_key, &replay);
         return;
     }
     let span = tracing::Span::current();
@@ -139,16 +145,12 @@ where
             metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
         }
     };
-    // On a write error, hands back what it didn't write and its queue, so undelivered
-    // DELIVERs can go to the grace buffer.
+    // Writes the kept DELIVERs first, then the queue. On a write error, hands back what
+    // it didn't write and its queue, so undelivered DELIVERs can go to the grace buffer.
     let mut writer = tokio::spawn(async move {
         let mut rx = rx;
-        let mut batch = Vec::new();
-        while let Some(first) = rx.recv().await {
-            batch.push(first);
-            while let Ok(more) = rx.try_recv() {
-                batch.push(more);
-            }
+        let mut batch = replay;
+        loop {
             for frame in &batch {
                 count(frame);
                 if sink.feed(frame.clone()).await.is_err() {
@@ -159,6 +161,14 @@ where
                 return Some((batch, rx));
             }
             batch.clear();
+            batch.shrink_to(1024);
+            let Some(first) = rx.recv().await else {
+                break;
+            };
+            batch.push(first);
+            while let Ok(more) = rx.try_recv() {
+                batch.push(more);
+            }
         }
         let _ = sink.close().await;
         None

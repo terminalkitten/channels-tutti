@@ -217,6 +217,9 @@ mod procs {
     }
 }
 
+/// DELIVERs kept for a process, oldest first: `(local_ids, payload)`.
+pub type Kept = Vec<(Vec<String>, Bytes)>;
+
 struct Grace {
     until: Instant,
     items: VecDeque<(Instant, Vec<String>, Bytes)>,
@@ -248,9 +251,10 @@ impl State {
         }
     }
 
-    /// Registers a process. `None` if its key is already connected. Messages kept for
-    /// it while it was away are queued first, ahead of anything sent from now on.
-    pub fn register(&self, proc_key: String, tx: mpsc::Sender<Bytes>) -> Option<Arc<Conn>> {
+    /// Registers a process. `None` if its key is already connected. Also returns the
+    /// DELIVERs kept for it while it was away, oldest first: the connection writes them
+    /// ahead of anything sent from now on.
+    pub fn register(&self, proc_key: String, tx: mpsc::Sender<Bytes>) -> Option<(Arc<Conn>, Kept)> {
         let (grace, procs) = self.procs.lock(&self.grace, proc_key);
         let Entry::Vacant(slot) = procs else {
             return None;
@@ -262,18 +266,21 @@ impl State {
             recv_waits: Mutex::new(HashMap::new()),
             added: Mutex::new(HashSet::new()),
         });
-        if let Entry::Occupied(kept) = grace {
+        let mut kept = Kept::new();
+        if let Entry::Occupied(grace) = grace {
             let now = Instant::now();
-            let kept = kept.remove();
-            self.release(kept.bytes);
-            for (expires, local_ids, payload) in kept.items {
-                if expires > now {
-                    self.push_deliver(&conn, &local_ids, &payload);
-                }
-            }
+            let grace = grace.remove();
+            self.release(grace.bytes);
+            kept.extend(
+                grace
+                    .items
+                    .into_iter()
+                    .filter(|(expires, _, _)| *expires > now)
+                    .map(|(_, local_ids, payload)| (local_ids, payload)),
+            );
         }
         slot.insert(conn.clone());
-        Some(conn)
+        Some((conn, kept))
     }
 
     /// Forgets a connection and its waiters, and opens its grace buffer. Group
@@ -669,7 +676,11 @@ mod tests {
 
     fn conn(s: &State, key: &str) -> (Arc<Conn>, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(8);
-        (s.register(key.into(), tx).unwrap(), rx)
+        let (c, kept) = s.register(key.into(), tx).unwrap();
+        for (local_ids, payload) in kept {
+            assert!(c.push(|| encode_deliver(&local_ids, &payload)));
+        }
+        (c, rx)
     }
 
     const MIN: Duration = Duration::from_secs(60);
@@ -722,6 +733,26 @@ mod tests {
         assert_eq!(payloads, ["1", "2", "3"]);
         assert_eq!(got[1].0, ["b"]);
         assert!(s.grace.is_empty(), "the buffer is gone once replayed");
+    }
+
+    #[test]
+    fn grace_buffer_larger_than_outbound_queue_is_kept_whole() {
+        let s = state(10);
+        let (c, _rx) = conn(&s, "p!");
+        s.on_disconnect(&c);
+        for i in 0..1000u32 {
+            s.send("x.p!a".into(), MIN, &Bytes::from(i.to_string()))
+                .unwrap();
+        }
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_c, kept) = s.register("p!".into(), tx).unwrap();
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"after"))
+            .unwrap();
+        let want: Vec<_> = (0..1000u32).map(|i| Bytes::from(i.to_string())).collect();
+        let got: Vec<_> = kept.into_iter().map(|(_, p)| p).collect();
+        assert_eq!(got, want);
+        let after: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(after, ["after"]);
     }
 
     #[test]

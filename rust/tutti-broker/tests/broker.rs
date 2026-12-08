@@ -522,6 +522,37 @@ async fn groups_survive_a_reconnect_with_the_same_proc_key() {
 }
 
 #[tokio::test]
+async fn grace_buffer_larger_than_the_outbound_queue_is_replayed_whole() {
+    let b = broker(&["--outbound-capacity", "4"]).await;
+    drop(b.client("p!").await);
+    let mut sender = b.client("s!").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for i in 0..100u32 {
+        sender
+            .ok(Frame::Send {
+                req_id: i,
+                channel: "specific.p!a".into(),
+                ttl_ms: MIN,
+                payload: Bytes::from(i.to_string()),
+            })
+            .await;
+    }
+    let mut c = b.client("p!").await;
+    sender.ok(send(100, "specific.p!a", b"after")).await;
+    for i in 0..100u32 {
+        assert_eq!(
+            c.recv().await,
+            Frame::Deliver {
+                local_ids: vec!["a".into()],
+                payload: Bytes::from(i.to_string()),
+            }
+        );
+    }
+    assert_eq!(c.recv().await, deliver(&["a"], b"after"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn flush_clears_everything_and_fails_waiters() {
     let b = broker(&[]).await;
     let mut waiter = b.client("w!").await;
