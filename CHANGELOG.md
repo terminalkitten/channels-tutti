@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client handshake (CHALLENGE to WELCOME) is bounded by `connect_timeout`.
 - The client's heartbeat is never slower than the broker's and at least 100 ms. It takes
   a broker's `max_frame_length` up to 64 MiB.
+- A cancelled `receive` no longer leaves its waiter at the broker when the client's
+  outbound queue is full.
+- A request other than `receive` that gets no reply in 30 s fails with
+  `ConnectionError`.
 
 ## [0.1.0-rc.2] - 2026-12-08
 

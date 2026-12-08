@@ -217,6 +217,70 @@ async fn broker_max_frame_length_is_capped() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn recv_cancel_survives_a_full_outbound_queue() {
+    let (client, mut conns) = start(config(), 256);
+    let mut peer = accept(&mut conns, 10_000, DEFAULT_MAX_FRAME_LENGTH).await;
+    client.wait_up().await.unwrap();
+    let c = client.clone();
+    let receive = tokio::spawn(async move { c.receive("q").await });
+    while client.pending_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    for i in 0..super::OUTBOUND_CAPACITY + 2000 {
+        let c = client.clone();
+        tokio::spawn(async move {
+            let _ = c.send(format!("ch{i}"), Bytes::new(), 1000).await;
+        });
+    }
+    // Until the writer is stuck and the queue stays full.
+    let mut full_for = 0;
+    while full_for < 1000 {
+        tokio::task::yield_now().await;
+        full_for = if client.out.capacity() == 0 {
+            full_for + 1
+        } else {
+            0
+        };
+    }
+    receive.abort();
+    let _ = receive.await;
+    let mut recv_id = None;
+    let found = timeout(Duration::from_secs(5), async {
+        loop {
+            match recv(&mut peer).await.unwrap() {
+                Frame::Recv { req_id, .. } => recv_id = Some(req_id),
+                Frame::RecvCancel { req_id } => return req_id,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("RECV_CANCEL was dropped");
+    assert_eq!(Some(found), recv_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_request_times_out() {
+    let (client, mut conns) = start(config(), 64 * 1024);
+    let mut peer = accept(&mut conns, 1000, DEFAULT_MAX_FRAME_LENGTH).await;
+    tokio::spawn(async move {
+        while let Some(frame) = recv(&mut peer).await {
+            if let Frame::Ping { nonce } = frame {
+                send(&mut peer, &Frame::Pong { nonce }).await;
+            }
+        }
+    });
+    let result = timeout(
+        super::REQUEST_TIMEOUT * 2,
+        client.send("ch".into(), Bytes::new(), 1000),
+    )
+    .await
+    .expect("a request with no reply must time out");
+    assert!(matches!(result, Err(super::Error::Connection(_))));
+    assert_eq!(client.pending_count(), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_broker_times_out() {
     let (client, mut conns) = start(config(), 64 * 1024);

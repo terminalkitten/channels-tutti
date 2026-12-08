@@ -29,6 +29,8 @@ const WRITE_BATCH: usize = 256;
 /// The largest `max_frame_length` taken from a broker's WELCOME.
 const MAX_FRAME_LENGTH_CEILING: u32 = 64 * 1024 * 1024;
 const MIN_HEARTBEAT: Duration = Duration::from_millis(100);
+/// How long a request other than RECV waits for its reply.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const BACKOFF_BASE: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
@@ -292,12 +294,22 @@ impl Client {
             {
                 continue;
             }
-            if self.out.send((generation, body)).await.is_err() {
-                return Err(Error::Connection("client closed".into()));
-            }
-            let reply = match guard.rx.as_mut() {
-                Some(rx) => rx.await,
-                None => continue,
+            let Some(rx) = guard.rx.as_mut() else {
+                continue;
+            };
+            let exchange = async {
+                if self.out.send((generation, body)).await.is_err() {
+                    return Err(Error::Connection("client closed".into()));
+                }
+                Ok(rx.await)
+            };
+            // A RECV waits for a message as long as it takes.
+            let reply = if recv_channel.is_some() {
+                exchange.await?
+            } else {
+                timeout(REQUEST_TIMEOUT, exchange).await.map_err(|_| {
+                    Error::Connection(format!("no reply from the broker in {REQUEST_TIMEOUT:?}"))
+                })??
             };
             guard.rx = None;
             if let Ok(reply) = reply {
@@ -607,12 +619,19 @@ impl Drop for PendingGuard<'_> {
             c.cancelled.remove(&self.req_id);
             return;
         }
-        let cancel = encode(&Frame::RecvCancel {
-            req_id: self.req_id,
-        });
-        if c.out.try_send((self.generation, cancel)).is_err() {
-            // Outbound full or closed; the waiter stays at the broker and its
-            // result, if any, still lands in `returned` via `cancelled`.
+        let cancel = (
+            self.generation,
+            encode(&Frame::RecvCancel {
+                req_id: self.req_id,
+            }),
+        );
+        // Queued behind its RECV: ahead of it, the broker would cancel nothing and keep
+        // the waiter.
+        if let Err(mpsc::error::TrySendError::Full(cancel)) = c.out.try_send(cancel) {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                let out = c.out.clone();
+                rt.spawn(async move { out.send(cancel).await });
+            }
         }
     }
 }
