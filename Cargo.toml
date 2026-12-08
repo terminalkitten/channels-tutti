@@ -34,3 +34,6 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
+
+[profile.dev.package.tutti-client]
+opt-level = 1
