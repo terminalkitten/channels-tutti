@@ -105,12 +105,12 @@ impl Server {
                 max_recv_waiters: config.max_recv_waiters,
                 max_ttl: Duration::from_secs(config.max_ttl),
             })),
-            opts: Arc::new(ConnOpts {
+            opts: Arc::new(ConnOpts::new(
                 server_id,
-                max_frame_length: config.max_frame_length,
-                heartbeat_ms: config.heartbeat_ms,
-                outbound_capacity: config.outbound_capacity,
-            }),
+                config.max_frame_length,
+                config.heartbeat_ms,
+                config.outbound_capacity,
+            )),
             listeners,
             metrics,
             slots: Arc::new(Semaphore::new(config.max_connections)),

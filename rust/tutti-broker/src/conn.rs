@@ -1,5 +1,5 @@
 use std::pin::pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,10 +34,32 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct ConnOpts {
-    pub server_id: String,
     pub max_frame_length: u32,
     pub heartbeat_ms: u32,
     pub outbound_capacity: usize,
+    /// The WELCOME frame, the same for every connection.
+    welcome: Bytes,
+}
+
+impl ConnOpts {
+    pub fn new(
+        server_id: String,
+        max_frame_length: u32,
+        heartbeat_ms: u32,
+        outbound_capacity: usize,
+    ) -> Self {
+        let welcome = encode(&Frame::Welcome {
+            server_id,
+            max_frame_length,
+            heartbeat_ms,
+        });
+        Self {
+            max_frame_length,
+            heartbeat_ms,
+            outbound_capacity,
+            welcome,
+        }
+    }
 }
 
 /// A stream split into halves for the reader and the writer task.
@@ -195,12 +217,7 @@ async fn serve<S: Split>(
         .set_max_frame_length(opts.max_frame_length as usize);
     let replay = state.encode_kept(&kept);
     drop(kept);
-    let welcome = encode(&Frame::Welcome {
-        server_id: opts.server_id.clone(),
-        max_frame_length: opts.max_frame_length,
-        heartbeat_ms: opts.heartbeat_ms,
-    });
-    if sink.send(welcome).await.is_err() {
+    if sink.send(opts.welcome.clone()).await.is_err() {
         state.on_disconnect(&conn);
         state.keep_unsent(&conn.proc_key, &replay);
         return;
@@ -309,11 +326,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         } else {
             first_unwritten(&sink, &batch, fed)
         };
-        for out in &batch[..sent] {
-            if let Some(op) = peek_opcode(&out.frame) {
-                metrics::inc(&state.metrics.frames_out[usize::from(op)]);
-            }
-        }
+        count_frames(&state.metrics.frames_out, &batch[..sent]);
         if !written {
             batch.drain(..sent);
             return Written {
@@ -339,6 +352,21 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         while let Ok(more) = rx.try_recv() {
             batch.push(more);
         }
+    }
+}
+
+/// Counts frames by opcode, one atomic add per run of the same opcode.
+fn count_frames(counters: &[AtomicU64; 256], frames: &[Out]) {
+    let mut ops = frames
+        .iter()
+        .filter_map(|out| peek_opcode(&out.frame))
+        .peekable();
+    while let Some(op) = ops.next() {
+        let mut n = 1;
+        while ops.next_if_eq(&op).is_some() {
+            n += 1;
+        }
+        counters[usize::from(op)].fetch_add(n, Ordering::Relaxed);
     }
 }
 
@@ -599,12 +627,12 @@ mod tests {
     type Peer = tokio_util::codec::Framed<tokio::io::DuplexStream, FrameCodec>;
 
     fn opts(heartbeat_ms: u32, outbound_capacity: usize) -> Arc<ConnOpts> {
-        Arc::new(ConnOpts {
-            server_id: "test".into(),
-            max_frame_length: 1 << 20,
+        Arc::new(ConnOpts::new(
+            "test".into(),
+            1 << 20,
             heartbeat_ms,
             outbound_capacity,
-        })
+        ))
     }
 
     /// A connection over an in-memory pipe of `buffer` bytes, past the handshake.

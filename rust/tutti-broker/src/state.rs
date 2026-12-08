@@ -671,7 +671,10 @@ impl State {
             }
         }
         let now = Instant::now();
-        let mut g = self.groups.entry(key.0.clone()).or_default();
+        let mut g = match self.groups.get_mut(group) {
+            Some(g) => g,
+            None => self.groups.entry(group.to_owned()).or_default(),
+        };
         if !g.members.contains_key(channel) && g.members.len() >= self.limits.max_members_per_group
         {
             g.drop_expired(now);
