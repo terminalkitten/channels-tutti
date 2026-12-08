@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use dashmap::mapref::entry::Entry;
 use dashmap::{DashMap, DashSet};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -259,10 +260,15 @@ impl Client {
         }
     }
 
-    fn alloc_req_id(&self) -> u32 {
+    /// Adds `pending` under a free request id, and returns the id.
+    fn insert_pending(&self, pending: Pending) -> u32 {
         loop {
             let id = self.next_req.fetch_add(1, Ordering::Relaxed);
-            if id != 0 && !self.pending.contains_key(&id) && !self.cancelled.contains_key(&id) {
+            if id == 0 || self.cancelled.contains_key(&id) {
+                continue;
+            }
+            if let Entry::Vacant(slot) = self.pending.entry(id) {
+                slot.insert(pending);
                 return id;
             }
         }
@@ -274,18 +280,20 @@ impl Client {
     /// If the connection drops first, a RECV is sent again on the next connection (no
     /// message was taken for it); anything else fails with a connection error, since the
     /// broker may or may not have acted on it.
-    async fn request(
-        &self,
-        recv_channel: Option<String>,
-        frame: impl Fn(u32) -> Frame,
-    ) -> Result<Reply> {
+    async fn request(&self, recv_channel: Option<&str>, frame: &mut Frame) -> Result<Reply> {
         loop {
             self.wait_up().await?;
             let generation = self.generation.load(Ordering::SeqCst);
-            let req_id = self.alloc_req_id();
-            let body = encode(&frame(req_id));
+            let (tx, rx) = oneshot::channel();
+            let req_id = self.insert_pending(Pending {
+                tx,
+                recv_channel: recv_channel.map(str::to_owned),
+            });
+            set_req_id(frame, req_id);
+            let body = encode(frame);
             let max = self.max_frame_length.load(Ordering::Relaxed) as usize;
             if body.len() > max {
+                self.pending.remove(&req_id);
                 // The codec would refuse it and drop the connection, failing every
                 // other request in flight with it.
                 return Err(Error::Connection(format!(
@@ -293,20 +301,13 @@ impl Client {
                     body.len()
                 )));
             }
-            let (tx, rx) = oneshot::channel();
-            self.pending.insert(
-                req_id,
-                Pending {
-                    tx,
-                    recv_channel: recv_channel.clone(),
-                },
-            );
             let mut guard = PendingGuard {
                 client: self,
                 req_id,
                 generation,
-                rx: Some(rx),
-                recv_channel: recv_channel.as_deref(),
+                rx,
+                answered: false,
+                recv_channel,
             };
             // A reconnect may have cleared `pending` since `generation` was read. Then the
             // next connection would send the frame with no one waiting for its reply.
@@ -318,14 +319,11 @@ impl Client {
             {
                 continue;
             }
-            let Some(rx) = guard.rx.as_mut() else {
-                continue;
-            };
             let exchange = async {
                 if self.out.send((generation, body)).await.is_err() {
                     return Err(Error::Connection("client closed".into()));
                 }
-                Ok(rx.await)
+                Ok((&mut guard.rx).await)
             };
             // A RECV waits for a message as long as it takes.
             let reply = if recv_channel.is_some() {
@@ -335,7 +333,7 @@ impl Client {
                     Error::Connection(format!("no reply from the broker in {REQUEST_TIMEOUT:?}"))
                 })??
             };
-            guard.rx = None;
+            guard.answered = true;
             if let Ok(reply) = reply {
                 return Ok(reply);
             }
@@ -354,15 +352,13 @@ impl Client {
     }
 
     pub async fn send(&self, channel: String, payload: Bytes, ttl_ms: u32) -> Result<()> {
-        let reply = self
-            .request(None, |req_id| Frame::Send {
-                req_id,
-                channel: channel.clone(),
-                ttl_ms,
-                payload: payload.clone(),
-            })
-            .await?;
-        Self::expect_ok(reply)
+        let mut frame = Frame::Send {
+            req_id: 0,
+            channel,
+            ttl_ms,
+            payload,
+        };
+        Self::expect_ok(self.request(None, &mut frame).await?)
     }
 
     pub async fn receive(&self, channel: &str) -> Result<Bytes> {
@@ -412,13 +408,11 @@ impl Client {
         if let Some(payload) = self.take_returned(channel) {
             return Ok(payload);
         }
-        let reply = self
-            .request(Some(channel.to_owned()), |req_id| Frame::Recv {
-                req_id,
-                channel: channel.to_owned(),
-            })
-            .await?;
-        match reply {
+        let mut frame = Frame::Recv {
+            req_id: 0,
+            channel: channel.to_owned(),
+        };
+        match self.request(Some(channel), &mut frame).await? {
             Reply::Payload(p) => Ok(p),
             Reply::Err(code, msg) => Err(Error::Broker(code, msg)),
             Reply::Ok => Err(Error::Connection("unexpected OK to RECV".into())),
@@ -426,16 +420,16 @@ impl Client {
     }
 
     pub async fn group_add(&self, group: String, channel: String) -> Result<()> {
-        let reply = self
-            .request(None, |req_id| Frame::GroupAdd {
-                req_id,
-                group: group.clone(),
-                channel: channel.clone(),
-            })
-            .await?;
-        Self::expect_ok(reply)?;
-        if self.local_id(&channel).is_some() {
-            self.memberships.insert((group, channel));
+        let mut frame = Frame::GroupAdd {
+            req_id: 0,
+            group,
+            channel,
+        };
+        Self::expect_ok(self.request(None, &mut frame).await?)?;
+        if let Frame::GroupAdd { group, channel, .. } = frame {
+            if self.local_id(&channel).is_some() {
+                self.memberships.insert((group, channel));
+            }
         }
         Ok(())
     }
@@ -444,31 +438,27 @@ impl Client {
         let membership = (group, channel);
         self.memberships.remove(&membership);
         let (group, channel) = membership;
-        let reply = self
-            .request(None, |req_id| Frame::GroupDiscard {
-                req_id,
-                group: group.clone(),
-                channel: channel.clone(),
-            })
-            .await?;
-        Self::expect_ok(reply)
+        let mut frame = Frame::GroupDiscard {
+            req_id: 0,
+            group,
+            channel,
+        };
+        Self::expect_ok(self.request(None, &mut frame).await?)
     }
 
     pub async fn group_send(&self, group: String, payload: Bytes, ttl_ms: u32) -> Result<()> {
-        let reply = self
-            .request(None, |req_id| Frame::GroupSend {
-                req_id,
-                group: group.clone(),
-                ttl_ms,
-                payload: payload.clone(),
-            })
-            .await?;
-        Self::expect_ok(reply)
+        let mut frame = Frame::GroupSend {
+            req_id: 0,
+            group,
+            ttl_ms,
+            payload,
+        };
+        Self::expect_ok(self.request(None, &mut frame).await?)
     }
 
     pub async fn flush(&self) -> Result<()> {
-        let reply = self.request(None, |req_id| Frame::Flush { req_id }).await?;
-        Self::expect_ok(reply)?;
+        let mut frame = Frame::Flush { req_id: 0 };
+        Self::expect_ok(self.request(None, &mut frame).await?)?;
         self.local.clear();
         self.returned.clear();
         self.memberships.clear();
@@ -614,22 +604,35 @@ impl Client {
     }
 }
 
+fn set_req_id(frame: &mut Frame, id: u32) {
+    match frame {
+        Frame::Send { req_id, .. }
+        | Frame::Recv { req_id, .. }
+        | Frame::GroupAdd { req_id, .. }
+        | Frame::GroupDiscard { req_id, .. }
+        | Frame::GroupSend { req_id, .. }
+        | Frame::Flush { req_id } => *req_id = id,
+        _ => unreachable!("not a request frame"),
+    }
+}
+
 /// Removes a pending request if its future is dropped before the reply arrives.
 struct PendingGuard<'a> {
     client: &'a Client,
     req_id: u32,
     generation: u64,
-    /// The reply's receiving end, until the request has read it.
-    rx: Option<oneshot::Receiver<Reply>>,
+    rx: oneshot::Receiver<Reply>,
+    /// The request read its reply.
+    answered: bool,
     recv_channel: Option<&'a str>,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         let c = self.client;
-        let Some(mut rx) = self.rx.take() else {
-            return; // the request read its reply
-        };
+        if self.answered {
+            return;
+        }
         // Mark a RECV cancelled before removing it from `pending`: the reader checks
         // `cancelled` first, so a result arriving in between lands in `returned`.
         if let Some(channel) = self.recv_channel {
@@ -639,7 +642,8 @@ impl Drop for PendingGuard<'_> {
             // Completed by the reader, but dropped before reading it: a received
             // message would die in the channel, so put it back.
             c.cancelled.remove(&self.req_id);
-            if let (Ok(Reply::Payload(payload)), Some(channel)) = (rx.try_recv(), self.recv_channel)
+            if let (Ok(Reply::Payload(payload)), Some(channel)) =
+                (self.rx.try_recv(), self.recv_channel)
             {
                 c.put_back(channel, payload);
             }
