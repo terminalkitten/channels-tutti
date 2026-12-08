@@ -44,21 +44,28 @@ USE_TZ = True
 TEST_LAYER = os.environ.get("TUTTI_TEST_LAYER", "tutti")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380")
 
+# Room for the demo's bursts on every layer; the broker gets --default-capacity to match.
+CAPACITY = 10_000
+
 _tutti_config: dict = {
     "hosts": ["unix://" + os.environ.get("TUTTI_TEST_SOCKET", "./tmp/tutti.sock")],
+    "capacity": CAPACITY,
 }
 
 _LAYERS = {
     "tutti": {"BACKEND": "channels_tutti.TuttiLayer", "CONFIG": _tutti_config},
     "redis": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
-        "CONFIG": {"hosts": [REDIS_URL]},
+        "CONFIG": {"hosts": [REDIS_URL], "capacity": CAPACITY},
     },
     "redis-pubsub": {
         "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
         "CONFIG": {"hosts": [REDIS_URL]},
     },
-    "inmemory": {"BACKEND": "channels.layers.InMemoryChannelLayer"},
+    "inmemory": {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+        "CONFIG": {"capacity": CAPACITY},
+    },
 }
 
 try:

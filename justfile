@@ -49,7 +49,7 @@ testproject server="uvicorn" layer=env("TUTTI_TEST_LAYER", "tutti"):
     if [ "{{ layer }}" = tutti ]; then
         cargo build -p tutti-broker
         # Its own session: Ctrl+C reaches the app servers, not the broker.
-        perl -MPOSIX -e 'setsid(); exec @ARGV' target/debug/tutti-broker --listen unix://{{ socket }} &
+        perl -MPOSIX -e 'setsid(); exec @ARGV' target/debug/tutti-broker --listen unix://{{ socket }} --default-capacity 10000 &
         broker=$!
     fi
     # The in-memory layer only works within one process.
