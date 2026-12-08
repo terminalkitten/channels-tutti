@@ -301,8 +301,8 @@ impl Client {
         Self::expect_ok(reply)
     }
 
-    pub async fn receive(&self, channel: String) -> Result<Bytes> {
-        match self.local_id(&channel) {
+    pub async fn receive(&self, channel: &str) -> Result<Bytes> {
+        match self.local_id(channel) {
             Some(local) => Ok(self.receive_local(local).await),
             None => self.receive_normal(channel).await,
         }
@@ -344,18 +344,18 @@ impl Client {
         }
     }
 
-    async fn receive_normal(&self, channel: String) -> Result<Bytes> {
+    async fn receive_normal(&self, channel: &str) -> Result<Bytes> {
         if let Some(payload) = self
             .returned
-            .get_mut(&channel)
+            .get_mut(channel)
             .and_then(|mut q| q.pop_front())
         {
             return Ok(payload);
         }
         let reply = self
-            .request(Some(channel.clone()), |req_id| Frame::Recv {
+            .request(Some(channel.to_owned()), |req_id| Frame::Recv {
                 req_id,
-                channel: channel.clone(),
+                channel: channel.to_owned(),
             })
             .await?;
         match reply {

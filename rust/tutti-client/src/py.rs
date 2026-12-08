@@ -378,7 +378,7 @@ impl Client {
         let lander = lander_for(&event_loop);
         let fut = future.clone().unbind();
         let task = runtime::handle().spawn(async move {
-            let result = core.receive(channel.clone()).await;
+            let result = core.receive(&channel).await;
             lander.push(Landing {
                 core,
                 channel,
@@ -483,22 +483,10 @@ impl Client {
         stats.set_item("local_queues", core.local_count())?;
         stats.set_item(
             "local_dropped",
-            core.stats
-                .local_dropped
-                .load(std::sync::atomic::Ordering::Relaxed),
+            core.stats.local_dropped.load(Ordering::Relaxed),
         )?;
-        stats.set_item(
-            "connects",
-            core.stats
-                .connects
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )?;
-        stats.set_item(
-            "delivered",
-            core.stats
-                .delivered
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )?;
+        stats.set_item("connects", core.stats.connects.load(Ordering::Relaxed))?;
+        stats.set_item("delivered", core.stats.delivered.load(Ordering::Relaxed))?;
         Ok(stats)
     }
 }
