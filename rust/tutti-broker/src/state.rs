@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::collections::{HashMap, VecDeque};
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -201,13 +201,21 @@ fn ids_len<S: AsRef<str>>(local_ids: &[S]) -> usize {
     local_ids.iter().map(|id| id.as_ref().len()).sum()
 }
 
-#[derive(Default)]
 struct Channel {
+    capacity: usize,
     items: VecDeque<(Instant, Bytes)>,
     waiters: VecDeque<Waiter>,
 }
 
 impl Channel {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            items: VecDeque::new(),
+            waiters: VecDeque::new(),
+        }
+    }
+
     fn is_idle(&self) -> bool {
         self.items.is_empty() && self.waiters.is_empty()
     }
@@ -247,6 +255,125 @@ impl Channel {
             keep
         });
         freed
+    }
+}
+
+/// A payload sliced from a connection's read buffer. Queued messages get their own copy:
+/// keeping the slice would pin the whole buffer in memory.
+struct Payload<'a> {
+    body: &'a Bytes,
+    /// One copy for every queue, for a GROUP_SEND.
+    shared: Option<OnceCell<Bytes>>,
+}
+
+impl<'a> Payload<'a> {
+    fn new(body: &'a Bytes) -> Self {
+        Self { body, shared: None }
+    }
+
+    fn shared(body: &'a Bytes) -> Self {
+        Self {
+            body,
+            shared: Some(OnceCell::new()),
+        }
+    }
+
+    fn owned(&self) -> Bytes {
+        let copy = || Bytes::copy_from_slice(self.body);
+        match &self.shared {
+            Some(cell) => cell.get_or_init(copy).clone(),
+            None => copy(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    members: HashMap<Arc<str>, Instant>,
+    /// What GROUP_SEND fans out to, rebuilt after members join or leave.
+    fan_out: Option<Arc<FanOut>>,
+}
+
+/// A group's members, split into local ids by process and normal channels.
+struct FanOut {
+    by_proc: Vec<(String, Vec<LocalId>)>,
+    normal: Vec<Arc<str>>,
+    /// The first member expiry, when this goes stale.
+    until: Option<Instant>,
+}
+
+/// A member's local id: the tail of its channel name.
+struct LocalId {
+    channel: Arc<str>,
+    at: usize,
+}
+
+impl AsRef<str> for LocalId {
+    fn as_ref(&self) -> &str {
+        &self.channel[self.at..]
+    }
+}
+
+impl FanOut {
+    fn is_fresh(&self, now: Instant) -> bool {
+        self.until.is_none_or(|until| until > now)
+    }
+}
+
+impl Group {
+    fn insert(&mut self, channel: &str, expires: Instant) {
+        if let Some(e) = self.members.get_mut(channel) {
+            *e = expires;
+        } else {
+            self.members.insert(channel.into(), expires);
+            self.fan_out = None;
+        }
+    }
+
+    fn remove(&mut self, channel: &str) {
+        if self.members.remove(channel).is_some() {
+            self.fan_out = None;
+        }
+    }
+
+    fn drop_expired(&mut self, now: Instant) {
+        let before = self.members.len();
+        self.members.retain(|_, expires| *expires > now);
+        if self.members.len() != before {
+            self.fan_out = None;
+        }
+    }
+
+    fn fresh_fan_out(&self, now: Instant) -> Option<Arc<FanOut>> {
+        self.fan_out.clone().filter(|f| f.is_fresh(now))
+    }
+
+    fn fan_out(&mut self, now: Instant) -> Arc<FanOut> {
+        if let Some(f) = self.fresh_fan_out(now) {
+            return f;
+        }
+        self.drop_expired(now);
+        let mut by_proc: HashMap<&str, Vec<LocalId>> = HashMap::new();
+        let mut normal = Vec::new();
+        for channel in self.members.keys() {
+            match split_specific(channel) {
+                Some((proc_key, local_id)) => by_proc.entry(proc_key).or_default().push(LocalId {
+                    channel: channel.clone(),
+                    at: channel.len() - local_id.len(),
+                }),
+                None => normal.push(channel.clone()),
+            }
+        }
+        let f = Arc::new(FanOut {
+            by_proc: by_proc
+                .into_iter()
+                .map(|(proc_key, ids)| (proc_key.to_owned(), ids))
+                .collect(),
+            normal,
+            until: self.members.values().min().copied(),
+        });
+        self.fan_out = Some(f.clone());
+        f
     }
 }
 
@@ -302,7 +429,7 @@ pub struct State {
     next_conn_id: AtomicU64,
     procs: procs::Procs,
     channels: DashMap<String, Channel>,
-    groups: DashMap<String, HashMap<String, Instant>>,
+    groups: DashMap<String, Group>,
     grace: DashMap<String, Grace>,
     /// `(group, channel)` memberships added by each process key.
     added: DashMap<String, HashSet<(String, String)>>,
@@ -411,24 +538,40 @@ impl State {
 
     /// SEND. The caller has validated the channel name.
     pub fn send(&self, channel: String, ttl: Duration, payload: &Bytes) -> Result<(), ErrorCode> {
-        let ttl = ttl.min(self.limits.max_ttl);
+        let expires = self.deadline(ttl);
+        let payload = Payload::new(payload);
         match split_specific(&channel) {
             Some((proc_key, local_id)) => {
-                self.deliver(proc_key, &[local_id], ttl, payload);
+                self.deliver(proc_key, &[local_id], expires, &payload);
                 Ok(())
             }
-            None => self.send_normal(channel, ttl, payload),
+            None => self.send_normal(&channel, Instant::now(), expires, &payload),
+        }
+    }
+
+    fn deadline(&self, ttl: Duration) -> Instant {
+        tutti_protocol::expiry_deadline(ttl.min(self.limits.max_ttl))
+    }
+
+    /// The channel's queue, created if it's new.
+    fn channel(&self, name: &str) -> dashmap::mapref::one::RefMut<'_, String, Channel> {
+        match self.channels.get_mut(name) {
+            Some(ch) => ch,
+            None => self
+                .channels
+                .entry(name.to_owned())
+                .or_insert_with(|| Channel::new(self.limits.capacity(name))),
         }
     }
 
     fn send_normal(
         &self,
-        channel: String,
-        ttl: Duration,
-        payload: &Bytes,
+        channel: &str,
+        now: Instant,
+        expires: Instant,
+        payload: &Payload<'_>,
     ) -> Result<(), ErrorCode> {
-        let now = Instant::now();
-        let mut ch = self.channels.entry(channel).or_default();
+        let mut ch = self.channel(channel);
         while let Some(waiter) = ch.waiters.pop_front() {
             {
                 let mut waits = waiter.conn.waits();
@@ -440,7 +583,7 @@ impl State {
             let frame = || {
                 encode(&Frame::RecvResult {
                     req_id: waiter.req_id,
-                    payload: payload.clone(),
+                    payload: payload.body.clone(),
                 })
             };
             if waiter.conn.push(frame) {
@@ -452,7 +595,7 @@ impl State {
                 .dropped_slow_consumer
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let capacity = self.limits.capacity(ch.key());
+        let capacity = ch.capacity;
         if ch.items.len() >= capacity {
             let name_len = ch.key().len();
             let freed = ch.drop_expired(name_len, now, &self.metrics.dropped_expired);
@@ -462,15 +605,10 @@ impl State {
                 return Err(ErrorCode::ChannelFull);
             }
         }
-        if !self.reserve(cost(ch.key().len(), payload.len())) {
+        if !self.reserve(cost(ch.key().len(), payload.body.len())) {
             return Err(ErrorCode::LimitExceeded);
         }
-        // Copy: `payload` is a slice of the connection's read buffer, and keeping it
-        // queued would pin that whole buffer in memory.
-        ch.items.push_back((
-            tutti_protocol::expiry_deadline(ttl),
-            Bytes::copy_from_slice(payload),
-        ));
+        ch.items.push_back((expires, payload.owned()));
         Ok(())
     }
 
@@ -491,14 +629,14 @@ impl State {
                 return Err(ErrorCode::LimitExceeded);
             }
         }
-        let mut ch = self.channels.entry(channel).or_default();
+        let mut ch = self.channel(&channel);
         let name_len = ch.key().len();
         let (payload, freed) = ch.pop_live(name_len, Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
         if payload.is_some() {
             return Ok(payload);
         }
-        conn.waits().insert(req_id, ch.key().clone());
+        conn.waits().insert(req_id, channel);
         ch.waiters.push_back(Waiter {
             conn: conn.clone(),
             req_id,
@@ -521,23 +659,26 @@ impl State {
         // Lock order: an `added` shard, then a `groups` shard.
         if let Some(mut added) = self.added.get_mut(&conn.proc_key) {
             if !added.contains(&key) && added.len() >= max {
-                added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
+                added.retain(|(g, c)| self.is_member(g, c));
                 if added.len() >= max {
                     return Err(ErrorCode::LimitExceeded);
                 }
             }
         }
         let now = Instant::now();
-        let mut members = self.groups.entry(key.0.clone()).or_default();
-        if !members.contains_key(channel) && members.len() >= self.limits.max_members_per_group {
-            members.retain(|_, expires| *expires > now);
-            if members.len() >= self.limits.max_members_per_group {
+        let mut g = self.groups.entry(key.0.clone()).or_default();
+        if !g.members.contains_key(channel) && g.members.len() >= self.limits.max_members_per_group
+        {
+            g.drop_expired(now);
+            if g.members.len() >= self.limits.max_members_per_group {
                 return Err(ErrorCode::LimitExceeded);
             }
         }
-        let expires = tutti_protocol::expiry_deadline(self.limits.group_expiry);
-        members.insert(key.1.clone(), expires);
-        drop(members);
+        g.insert(
+            channel,
+            tutti_protocol::expiry_deadline(self.limits.group_expiry),
+        );
+        drop(g);
         self.added
             .entry(conn.proc_key.clone())
             .or_default()
@@ -551,49 +692,56 @@ impl State {
         }
         self.added
             .remove_if(&conn.proc_key, |_, added| added.is_empty());
-        if let Some(mut members) = self.groups.get_mut(group) {
-            members.remove(channel);
+        if let Some(mut g) = self.groups.get_mut(group) {
+            g.remove(channel);
         }
-        self.groups
-            .remove_if(group, |_, members| members.is_empty());
+        self.groups.remove_if(group, |_, g| g.members.is_empty());
     }
 
     /// GROUP_SEND: one DELIVER per connected process, normal members enqueued as SEND.
+    /// Fans out from a snapshot of the members, outside the group's lock.
     pub fn group_send(&self, group: &str, ttl: Duration, payload: &Bytes) {
-        let ttl = ttl.min(self.limits.max_ttl);
         let now = Instant::now();
-        let Some(mut members) = self.groups.get_mut(group) else {
+        let Some(fresh) = self.groups.get(group).map(|g| g.fresh_fan_out(now)) else {
             return;
         };
-        members.retain(|_, expires| *expires > now);
-        // Fans out under the group's shard read lock, so the member names need
-        // no copies; GROUP_ADD/DISCARD on that shard wait for it.
-        let members = members.downgrade();
-        let mut by_proc: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut normal = Vec::new();
-        for channel in members.keys() {
-            match split_specific(channel) {
-                Some((proc_key, local_id)) => by_proc.entry(proc_key).or_default().push(local_id),
-                None => normal.push(channel),
-            }
+        let fan_out = match fresh {
+            Some(f) => f,
+            None => match self.groups.get_mut(group) {
+                Some(mut g) => g.fan_out(now),
+                None => return,
+            },
+        };
+        let expires = self.deadline(ttl);
+        let payload = Payload::shared(payload);
+        for (proc_key, local_ids) in &fan_out.by_proc {
+            self.deliver(proc_key, local_ids, expires, &payload);
         }
-        for (proc_key, local_ids) in by_proc {
-            self.deliver(proc_key, &local_ids, ttl, payload);
-        }
-        for channel in normal {
+        for channel in &fan_out.normal {
             // channels_redis ignores full channels in group_send too.
-            let _ = self.send_normal(channel.clone(), ttl, payload);
+            let _ = self.send_normal(channel, now, expires, &payload);
         }
     }
 
-    fn deliver(&self, proc_key: &str, local_ids: &[&str], ttl: Duration, payload: &Bytes) {
-        let expires = tutti_protocol::expiry_deadline(ttl);
+    fn is_member(&self, group: &str, channel: &str) -> bool {
+        self.groups
+            .get(group)
+            .is_some_and(|g| g.members.contains_key(channel))
+    }
+
+    fn deliver<S: AsRef<str>>(
+        &self,
+        proc_key: &str,
+        local_ids: &[S],
+        expires: Instant,
+        payload: &Payload<'_>,
+    ) {
         if let Some(conn) = self.procs.get(proc_key) {
-            return self.push_deliver(&conn, local_ids, payload, expires);
+            return self.push_deliver(&conn, local_ids, payload.body, expires);
         }
         let Some(mut grace) = self.grace.get_mut(proc_key) else {
             if let Some(conn) = self.procs.get(proc_key) {
-                self.push_deliver(&conn, local_ids, payload, expires);
+                self.push_deliver(&conn, local_ids, payload.body, expires);
             } else {
                 tracing::debug!(proc_key, "dropped DELIVER: process away, no grace buffer");
                 self.drop_grace(1);
@@ -602,12 +750,13 @@ impl State {
         };
         let now = Instant::now();
         let max = self.limits.grace_max_bytes;
-        if grace.until <= now || payload.len() > max {
+        let len = payload.body.len();
+        if grace.until <= now || len > max {
             tracing::debug!(proc_key, "dropped DELIVER: grace over or payload too big");
             self.drop_grace(1);
             return;
         }
-        while grace.bytes + payload.len() > max {
+        while grace.bytes + len > max {
             let Some((_, old_ids, old)) = grace.items.pop_front() else {
                 break;
             };
@@ -617,18 +766,16 @@ impl State {
             self.release(freed);
             self.drop_grace(1);
         }
-        let charge = cost(ids_len(local_ids), payload.len());
+        let charge = cost(ids_len(local_ids), len);
         if !self.reserve(charge) {
             self.drop_grace(1);
             return;
         }
         let expires = expires.min(grace.until);
-        grace.bytes += payload.len();
+        grace.bytes += len;
         grace.charged += charge;
-        let local_ids = local_ids.iter().map(|id| (*id).to_owned()).collect();
-        grace
-            .items
-            .push_back((expires, local_ids, Bytes::copy_from_slice(payload)));
+        let local_ids = local_ids.iter().map(|id| id.as_ref().to_owned()).collect();
+        grace.items.push_back((expires, local_ids, payload.owned()));
     }
 
     /// DELIVERs a dead connection never wrote, oldest first: back into its grace buffer,
@@ -816,12 +963,12 @@ impl State {
             self.release(ch.drop_expired(name.len(), now, &self.metrics.dropped_expired));
             !ch.is_idle()
         });
-        self.groups.retain(|_, members| {
-            members.retain(|_, expires| *expires > now);
-            !members.is_empty()
+        self.groups.retain(|_, g| {
+            g.drop_expired(now);
+            !g.members.is_empty()
         });
         self.added.retain(|_, added| {
-            added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
+            added.retain(|(g, c)| self.is_member(g, c));
             !added.is_empty()
         });
         self.grace.retain(|_, g| {
@@ -1172,6 +1319,28 @@ mod tests {
         while c.push(|| Bytes::from_static(b"filler")) {}
         s.flush().unwrap();
         assert!(c.closed.is_cancelled(), "no room for ERR flushed");
+    }
+
+    #[test]
+    fn group_send_follows_joins_and_leaves() {
+        let s = state(10);
+        let (c, mut rx) = conn(&s, "p!");
+        let ids = |rx: &mut mpsc::Receiver<Out>| {
+            let mut ids: Vec<String> = delivered(rx).into_iter().flat_map(|d| d.0).collect();
+            ids.sort();
+            ids
+        };
+        s.group_add(&c, "g", "x.p!a").unwrap();
+        s.group_send("g", MIN, &Bytes::from_static(b"1"));
+        assert_eq!(ids(&mut rx), ["a"]);
+        s.group_add(&c, "g", "x.p!b").unwrap();
+        s.group_add(&c, "g", "q").unwrap();
+        s.group_send("g", MIN, &Bytes::from_static(b"2"));
+        assert_eq!(ids(&mut rx), ["a", "b"]);
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "2");
+        s.group_discard(&c, "g", "x.p!a");
+        s.group_send("g", MIN, &Bytes::from_static(b"3"));
+        assert_eq!(ids(&mut rx), ["b"]);
     }
 
     #[test]
