@@ -1,5 +1,3 @@
-"""Several OS processes on one broker: group fan-out and competing consumers."""
-
 import asyncio
 import json
 import subprocess
@@ -37,7 +35,7 @@ async def fan_out(layer, idx, n):
     say(got=[[m["from"], m["i"]] for m in got], extra=extra)
 
 async def compete(layer, idx, n):
-    await layer.new_channel()  # connected
+    await layer.new_channel()
     say(ready=idx)
     got = []
     while (m := await asyncio.wait_for(layer.receive("jobs"), 30))["type"] != "stop":

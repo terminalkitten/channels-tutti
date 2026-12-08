@@ -1,5 +1,3 @@
-"""Fault injection: the broker dies and comes back while clients are using it."""
-
 import asyncio
 import time
 
@@ -30,7 +28,6 @@ async def reconnected(*layers, connects=2):
 
 
 async def step(label, awaitable, timeout=4.0):
-    """Awaits with a timeout, so a fault test fails with where it got stuck."""
     try:
         return await asyncio.wait_for(awaitable, timeout)
     except TimeoutError:
@@ -77,12 +74,12 @@ async def test_requests_fail_when_the_broker_stays_down(broker):
 
 async def test_waiting_receive_survives_a_restart(broker):
     sender, receiver = layer_on(broker), layer_on(broker)
-    await receiver.send("warmup", {"type": "m"})  # connect before the restart
+    await receiver.send("warmup", {"type": "m"})
     waiting = asyncio.create_task(receiver.receive("worker"))
     await wait_for(lambda: receiver.stats()["pending"] == 1)
     broker.restart()
     await reconnected(receiver)
-    await wait_for(lambda: receiver.stats()["pending"] == 1)  # RECV re-issued
+    await wait_for(lambda: receiver.stats()["pending"] == 1)
     await sender.send("worker", {"type": "m"})
     assert await asyncio.wait_for(waiting, 5) == {"type": "m"}
 
@@ -102,7 +99,7 @@ async def test_groups_are_re_added_after_a_restart(broker):
         return await asyncio.wait_for(member.receive(channel), 0.2)
 
     deadline = time.monotonic() + 5
-    while True:  # the re-add runs in the background right after reconnecting
+    while True:
         try:
             assert await delivered() == {"type": "m"}
             break

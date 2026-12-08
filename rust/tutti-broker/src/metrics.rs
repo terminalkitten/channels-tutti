@@ -139,7 +139,6 @@ pub async fn serve(listener: TcpListener, state: Arc<State>, token: Cancellation
 }
 
 async fn answer(stream: &mut tokio::net::TcpStream, state: &State) -> io::Result<()> {
-    // Read (and ignore) the request head; scrapers send a small GET.
     let mut buf = [0u8; 4096];
     let mut seen = 0;
     while seen < buf.len() {

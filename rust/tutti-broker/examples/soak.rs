@@ -1,7 +1,6 @@
 //! Soak client: N raw clients send random valid frames to a broker for a while.
 //!
 //! cargo run --release -p tutti-broker --example soak -- <socket> [clients] [seconds]
-//! `just soak` runs it against a release broker and reports the broker's RSS.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +13,6 @@ use tutti_protocol::{codec, decode, encode, Frame, PROTOCOL_VERSION};
 const CHANNELS: &[&str] = &["q0", "q1", "q2", "q3"];
 const GROUPS: &[&str] = &["g0", "g1", "g2"];
 
-/// xorshift64: good enough to pick random frames, no dependency.
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -77,7 +75,6 @@ async fn client(socket: &str, i: usize, clients: usize, deadline: Instant) -> Re
     if !matches!(decode(&welcome.freeze()), Ok(Frame::Welcome { .. })) {
         return Err(format!("client {i}: handshake failed"));
     }
-    // Drain everything the broker sends; a GOODBYE means something went wrong.
     let reader = tokio::spawn(async move {
         while let Some(Ok(body)) = rx.next().await {
             if let Ok(Frame::Goodbye { reason }) = decode(&body.freeze()) {

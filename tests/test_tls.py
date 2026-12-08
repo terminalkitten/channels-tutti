@@ -1,5 +1,3 @@
-"""TLS and mTLS over TCP, with certificates from a throwaway CA (openssl CLI)."""
-
 import socket
 import subprocess
 from pathlib import Path
@@ -84,10 +82,10 @@ async def test_mtls_round_trip(broker_url, certs):
 @pytest.mark.parametrize(
     "tls",
     [
-        None,  # plaintext to a TLS port
-        {"ca": "ca.pem"},  # no client certificate
-        {"ca": "ca.pem", "cert": "intruder.pem", "key": "intruder.key"},  # untrusted CA
-        {"ca": "rogue.pem", "cert": "client.pem", "key": "client.key"},  # doesn't trust broker
+        None,
+        {"ca": "ca.pem"},
+        {"ca": "ca.pem", "cert": "intruder.pem", "key": "intruder.key"},
+        {"ca": "rogue.pem", "cert": "client.pem", "key": "client.key"},
     ],
     ids=["plaintext", "no-client-cert", "untrusted-client-cert", "untrusted-broker"],
 )

@@ -1,8 +1,3 @@
-"""The test project's consumers through WebsocketCommunicator (PLAN.md §10, §10.1).
-
-Every test runs against a Tutti broker and against InMemoryChannelLayer.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -126,7 +121,6 @@ async def test_stream_ordering(layer: Any) -> None:
 
 
 async def test_worker_channel(layer: Any) -> None:
-    """Two workers on ``worker-tasks``: every task is handled exactly once."""
     workers = [
         asyncio.create_task(Worker(application, [WORKER_CHANNEL], layer).arun()) for _ in range(2)
     ]
@@ -167,7 +161,6 @@ async def test_trigger_view(layer: Any, async_client: Any) -> None:
 
 
 def test_trigger_view_from_sync_code(layer: Any, client: Any) -> None:
-    """The view from a plain sync caller (no running event loop), as under WSGI."""
     channel = async_to_sync(layer.new_channel)()
     async_to_sync(layer.group_add)("chat.sync-room", channel)
 

@@ -1,5 +1,3 @@
-//! TLS and mTLS for TCP listeners (rustls with the `aws-lc-rs` provider).
-
 use std::io;
 use std::path::Path;
 use std::sync::Arc;

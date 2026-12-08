@@ -1,5 +1,3 @@
-"""The message serializer matches channels_redis' (msgpack-python defaults) byte for byte."""
-
 import msgpack
 import pytest
 

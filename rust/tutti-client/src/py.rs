@@ -1,5 +1,3 @@
-//! `channels_tutti._core.Client`: the Python face of [`crate::client::Client`].
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,8 +20,6 @@ use crate::runtime::{self, ProcRuntime};
 #[pyclass(module = "channels_tutti._core", frozen)]
 pub struct Client {
     cfg: client::Config,
-    /// The connection of the current process: rebuilt after fork(), so a child never
-    /// writes on its parent's socket.
     core: Mutex<Option<(u32, Arc<client::Client>)>>,
 }
 
@@ -44,7 +40,6 @@ impl Client {
     }
 }
 
-/// Encodes a message dict to msgpack, as channels_redis' serializer does (see `convert`).
 fn encode_message(message: &Bound<'_, PyAny>) -> PyResult<Bytes> {
     if !message.is_instance_of::<PyDict>() {
         return Err(PyTypeError::new_err("message must be a dict"));
@@ -74,8 +69,6 @@ fn to_py(err: Error) -> PyErr {
     }
 }
 
-/// Runs on the event loop with a receive's result: completes the future, or puts the
-/// message back if the future was cancelled meanwhile (or never runs: see Drop).
 #[pyclass(frozen)]
 struct Landing {
     core: Arc<client::Client>,
@@ -122,8 +115,6 @@ impl Drop for Landing {
     }
 }
 
-/// A done-callback: cancelling the Python future stops the receive (and its guard
-/// cancels the RECV at the broker).
 #[pyclass(frozen)]
 struct AbortOnCancel(tokio::task::AbortHandle);
 
@@ -157,8 +148,6 @@ fn check_group(name: &str) -> PyResult<()> {
     }
 }
 
-/// The layer's `tls` setting: `{"ca": path, "cert": path, "key": path, "server_name": name}`.
-/// `ca` is required; `cert` and `key` (mTLS) go together.
 fn tls_config(mut tls: HashMap<String, String>) -> PyResult<crate::tls::Tls> {
     let ca = tls
         .remove("ca")
@@ -275,13 +264,7 @@ impl Client {
                     future: fut,
                     result: Mutex::new(Some(result)),
                 };
-                if ev
-                    .call_method1(py, "call_soon_threadsafe", (landing,))
-                    .is_err()
-                {
-                    // The loop is closed; `landing` was dropped unrun. Nothing to put
-                    // back: its Drop does that.
-                }
+                let _ = ev.call_method1(py, "call_soon_threadsafe", (landing,));
             });
         });
         future.call_method1("add_done_callback", (AbortOnCancel(task.abort_handle()),))?;

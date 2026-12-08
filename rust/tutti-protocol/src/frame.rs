@@ -24,7 +24,6 @@ pub mod op {
     pub const PONG: u8 = 0x86;
     pub const GOODBYE: u8 = 0x87;
 
-    /// The frame's name, as in PROTOCOL.md, lowercased (for metrics and logs).
     pub fn name(op: u8) -> &'static str {
         match op {
             HELLO => "hello",
@@ -51,7 +50,6 @@ pub mod op {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    // Client → broker
     Hello {
         version: u16,
         proc_key: String,
@@ -92,7 +90,6 @@ pub enum Frame {
     Ping {
         nonce: u64,
     },
-    // Broker → client
     Challenge {
         version: u16,
         nonce: [u8; NONCE_LEN],
@@ -150,7 +147,6 @@ impl Frame {
     }
 }
 
-// Writing to a Vec can't fail; the Results only exist because rmp is generic over writers.
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) {
     r.expect("writing msgpack to a Vec is infallible");
 }
@@ -299,7 +295,6 @@ fn len_u32(n: usize) -> u32 {
     u32::try_from(n).expect("lengths are bounded by max_frame_length")
 }
 
-/// Reads fields from a frame body. Byte fields are zero-copy slices of the body.
 struct R<'a> {
     body: &'a Bytes,
     rest: &'a [u8],
@@ -458,7 +453,6 @@ pub fn decode(body: &Bytes) -> Result<Frame, DecodeError> {
         op::DELIVER => {
             expect(2)?;
             let n = rd::read_array_len(&mut r.rest).map_err(|_| TRUNCATED)?;
-            // Each id takes at least one byte, so this never over-allocates on a hostile length.
             let mut local_ids = Vec::with_capacity((n as usize).min(r.rest.len()));
             for _ in 0..n {
                 local_ids.push(r.str()?);
@@ -541,13 +535,13 @@ mod tests {
     #[test]
     fn rejects_malformed() {
         let cases: &[&[u8]] = &[
-            &[],                       // nothing
-            &[0x90],                   // empty array
-            &[0x91, 0xa1, b'x'],       // opcode is a string
-            &[0x92, 0x08],             // truncated
-            &[0x93, 0x08, 0x01, 0x02], // too many fields
-            &[0x92, 0x08, 0x01, 0xc0], // trailing bytes
-            &[0x92, 0x08, 0xa1, b'x'], // req_id is a string
+            &[],
+            &[0x90],
+            &[0x91, 0xa1, b'x'],
+            &[0x92, 0x08],
+            &[0x93, 0x08, 0x01, 0x02],
+            &[0x92, 0x08, 0x01, 0xc0],
+            &[0x92, 0x08, 0xa1, b'x'],
         ];
         for case in cases {
             let body = Bytes::copy_from_slice(case);

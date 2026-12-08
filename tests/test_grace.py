@@ -1,5 +1,3 @@
-"""The broker's grace buffer: a process away for less than `--grace-ms` loses nothing."""
-
 import asyncio
 import time
 
@@ -14,7 +12,6 @@ async def wait_reconnected(layer, connects):
 
 
 async def test_process_away_briefly_loses_no_messages(tutti_layer_factory):
-    # Room for every message in the owner's local queue: it reads them all at the end.
     sender, owner = tutti_layer_factory(capacity=1000), tutti_layer_factory(capacity=1000)
     channel = await owner.new_channel()
     await owner.group_add("room", channel)
@@ -48,7 +45,7 @@ async def test_process_away_too_long_misses_messages(start_broker):
     channel = await owner.new_channel()
     connects = owner.stats()["connects"]
     await owner._client._reconnect(hold=1.5)
-    await sender.send(channel, {"type": "dropped"})  # grace ends before it's back
+    await sender.send(channel, {"type": "dropped"})
     await wait_reconnected(owner, connects)
     await sender.send(channel, {"type": "after"})
     assert await asyncio.wait_for(owner.receive(channel), 2) == {"type": "after"}

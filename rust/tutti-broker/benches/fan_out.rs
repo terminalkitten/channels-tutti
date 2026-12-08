@@ -1,5 +1,3 @@
-//! GROUP_SEND to 10 000 specific members spread over 1, 4 and 16 processes: bucketing
-//! by process key and queuing one DELIVER per process.
 #![allow(clippy::unwrap_used)]
 
 use std::hint::black_box;

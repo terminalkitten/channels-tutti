@@ -1,5 +1,3 @@
-//! TLS and mTLS to the broker (rustls with the `aws-lc-rs` provider).
-
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;

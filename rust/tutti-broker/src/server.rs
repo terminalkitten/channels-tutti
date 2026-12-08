@@ -1,5 +1,3 @@
-//! Listeners, the accept loops, the sweeper and graceful shutdown.
-
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -39,7 +37,6 @@ fn invalid(msg: String) -> io::Error {
 }
 
 impl Server {
-    /// Binds every `--listen` address.
     pub async fn bind(config: &Config) -> io::Result<Self> {
         let tls = match (&config.tls_cert, &config.tls_key) {
             (Some(cert), Some(key)) => Some(crate::tls::acceptor(
@@ -100,12 +97,10 @@ impl Server {
         })
     }
 
-    /// The metrics listener's address, if `--metrics-listen` is set.
     pub fn metrics_addr(&self) -> Option<SocketAddr> {
         self.metrics.as_ref().and_then(|l| l.local_addr().ok())
     }
 
-    /// Bound TCP addresses (useful with port 0).
     pub fn tcp_addrs(&self) -> Vec<SocketAddr> {
         self.listeners
             .iter()
@@ -235,7 +230,6 @@ impl Server {
     }
 }
 
-/// Accept errors (e.g. out of file descriptors) are transient: log and back off briefly.
 async fn accept_failed(e: io::Error) {
     tracing::warn!(error = %e, "accept failed");
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -264,7 +258,6 @@ async fn bind_one(url: &str, #[allow(unused)] unix_mode: u32) -> io::Result<List
 fn bind_unix(path: PathBuf, mode: u32) -> io::Result<Listener> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
-    // Remove a stale socket from a previous run, but never a regular file.
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(&path)?,
         Ok(_) => {

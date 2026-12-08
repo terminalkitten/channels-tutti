@@ -1,5 +1,3 @@
-"""TuttiLayer behaviour beyond the channels_redis reference suite."""
-
 import pytest
 from channels.exceptions import ChannelFull
 

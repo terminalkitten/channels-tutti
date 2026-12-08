@@ -1,5 +1,3 @@
-"""async_to_sync paths: the layer works from any thread and any event loop."""
-
 import asyncio
 import threading
 

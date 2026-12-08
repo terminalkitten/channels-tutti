@@ -25,17 +25,11 @@ pub use codec::{codec, is_too_large};
 pub use error::{DecodeError, ErrorCode};
 pub use frame::{decode, encode, op, peek_opcode, Frame};
 
-/// Current wire protocol version.
 pub const PROTOCOL_VERSION: u16 = 1;
-/// Oldest protocol version the broker accepts.
 pub const MIN_SUPPORTED_VERSION: u16 = 1;
-/// Default `max_frame_length` (1 MiB).
 pub const DEFAULT_MAX_FRAME_LENGTH: u32 = 1024 * 1024;
-/// Default heartbeat interval.
 pub const DEFAULT_HEARTBEAT_MS: u32 = 5000;
-/// Default TCP port.
 pub const DEFAULT_TCP_PORT: u16 = 7100;
-/// Length of the CHALLENGE nonce.
 pub const NONCE_LEN: usize = 32;
 
 /// When a message sent now with this TTL expires: the first whole Unix second at or after
@@ -50,7 +44,6 @@ pub fn expiry_deadline(ttl: std::time::Duration) -> std::time::Instant {
     now + std::time::Duration::from_secs_f64(extra.max(0.0))
 }
 
-/// GOODBYE reasons.
 pub mod goodbye {
     pub const VERSION: &str = "version";
     pub const UNAUTHORIZED: &str = "unauthorized";

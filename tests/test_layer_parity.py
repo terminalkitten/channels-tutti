@@ -1,11 +1,3 @@
-"""Layer parity: the test project's scenarios through real consumers (PLAN.md §10, §10.1).
-
-Each scenario records what clients observe and runs with ``tutti``, ``redis`` and
-``inmemory``. Every layer must produce the scenario's single expected result, so the layers
-give identical observable results. The ``redis`` variants skip when no Redis server is
-reachable at ``REDIS_URL``, or fail if ``TUTTI_REQUIRE_REDIS=1`` (as in ``tests/reference``).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -89,7 +81,6 @@ async def connect(path: str) -> WebsocketCommunicator:
 
 
 async def drain(communicator: WebsocketCommunicator) -> list[Any]:
-    """Everything the client received until it goes quiet."""
     received = []
     while not await communicator.receive_nothing():
         received.append(await communicator.receive_json_from())
@@ -97,7 +88,6 @@ async def drain(communicator: WebsocketCommunicator) -> list[Any]:
 
 
 async def test_chat_rooms(layer: Any) -> None:
-    """Three clients in one room (async and sync consumers), one in another; one leaves."""
     clients = {
         "alice": await connect("/ws/chat/lobby/"),
         "bob": await connect("/ws/sync-chat/lobby/"),
@@ -154,7 +144,6 @@ async def test_stream(layer: Any) -> None:
 
 
 async def test_worker(layer: Any) -> None:
-    """Two workers on one normal channel: each task handled exactly once."""
     workers = [
         asyncio.create_task(Worker(application, [WORKER_CHANNEL], layer).arun()) for _ in range(2)
     ]

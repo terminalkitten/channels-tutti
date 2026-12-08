@@ -70,10 +70,6 @@ class TuttiLayer(BaseChannelLayer):
         return int(self.expiry * 1000)
 
     def _wire(self, name: str) -> str:
-        """The broker-side name of a normal channel or group: prefixed, like channels_redis' keys.
-
-        Specific channels aren't prefixed: they route to their process by token.
-        """
         if "!" in name or not self.prefix:
             return name
         return f"{self.prefix}.{name}"

@@ -1,5 +1,3 @@
-"""Brokers for the Python tests: built once per session, started per test on demand."""
-
 from __future__ import annotations
 
 import os
@@ -27,8 +25,6 @@ def broker_binary() -> Path:
 
 
 class Broker:
-    """A broker process on a temporary Unix socket. Restartable on the same socket."""
-
     def __init__(self, binary: Path, args: list[str]) -> None:
         self._dir = tempfile.TemporaryDirectory(prefix="tutti-")
         self.socket = Path(self._dir.name) / "tutti.sock"
@@ -57,7 +53,6 @@ class Broker:
             return True
 
     def kill(self, *, hard: bool = False) -> None:
-        """Stops the broker: SIGTERM (graceful), or SIGKILL with `hard`."""
         if hard:
             self.proc.kill()
         else:
@@ -83,7 +78,6 @@ def broker_args(
     group_expiry: int | None = None,
     channel_capacity: dict[Any, int] | None = None,
 ) -> list[str]:
-    """Broker flags for the broker-side TuttiLayer settings (deviation #3)."""
     args = []
     if capacity is not None:
         args += ["--default-capacity", str(capacity)]

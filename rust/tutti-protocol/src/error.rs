@@ -30,7 +30,6 @@ impl ErrorCode {
     }
 }
 
-/// Why a frame body couldn't be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// Not a well-formed frame: wrong types, field count, truncation or trailing bytes.

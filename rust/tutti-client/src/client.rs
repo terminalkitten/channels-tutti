@@ -1,6 +1,3 @@
-//! The Rust side of a Tutti client: one connection per process, request bookkeeping,
-//! and the local queues of this process's specific channels. No Python here.
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -41,7 +38,6 @@ pub struct Config {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The broker refused the request.
     Broker(ErrorCode, String),
     /// Not connected, or the connection was lost before the reply came.
     Connection(String),
@@ -67,7 +63,6 @@ enum Reply {
 
 struct Pending {
     tx: oneshot::Sender<Reply>,
-    /// Set for RECV: where a result goes if its caller has gone away meanwhile.
     recv_channel: Option<String>,
 }
 
@@ -80,10 +75,8 @@ struct LocalQueue {
 
 #[derive(Debug, Clone)]
 enum State {
-    /// Not connected yet, or reconnecting; holds why the last attempt failed.
     Connecting(Option<String>),
     Up,
-    /// `close()` was called.
     Closed,
 }
 
@@ -97,29 +90,19 @@ pub struct Stats {
 
 pub struct Client {
     cfg: Config,
-    /// Our process token; our process key is `{token}!`.
     token: String,
-    /// Frames for the broker, tagged with the connection generation they were made for.
     out: mpsc::Sender<(u64, Bytes)>,
     state: watch::Receiver<State>,
-    /// Bumped each time a connection ends. Frames and pending requests of an older
-    /// generation belong to a connection that's gone: the broker never saw them.
     generation: AtomicU64,
     next_req: AtomicU32,
     pending: DashMap<u32, Pending>,
-    /// RECVs whose caller went away: req_id → channel, until the broker confirms RECV_CANCEL.
     cancelled: DashMap<u32, String>,
-    /// RECV results that arrived for a caller that had gone away, served to the next receive.
     returned: DashMap<String, VecDeque<Bytes>>,
     local: DashMap<String, LocalQueue>,
-    /// Groups our own specific channels joined, re-added when the broker restarts.
     memberships: DashSet<(String, String)>,
     pub stats: Stats,
-    /// Stops the connection task.
     shutdown: CancellationToken,
-    /// Drops the current connection (it reconnects with the same key): for tests.
     bounce: Arc<Notify>,
-    /// How long to stay away after a bounce, in milliseconds.
     bounce_hold_ms: AtomicU64,
 }
 
@@ -174,7 +157,6 @@ impl Client {
         format!("{}!", self.token)
     }
 
-    /// Our local id for a specific channel, if it belongs to this process.
     fn local_id<'a>(&self, channel: &'a str) -> Option<&'a str> {
         split_specific(channel)
             .filter(|(key, _)| key.strip_suffix('!') == Some(self.token.as_str()))
@@ -195,7 +177,6 @@ impl Client {
         let _ = state.wait_for(|s| !matches!(s, State::Up)).await;
     }
 
-    /// Waits for a connection, for up to `connect_timeout`.
     async fn wait_up(&self) -> Result<()> {
         let mut state = self.state.clone();
         let wait = async move {
@@ -260,7 +241,7 @@ impl Client {
                 recv_channel: recv_channel.as_deref(),
             };
             if self.generation.load(Ordering::SeqCst) != generation {
-                continue; // the connection dropped meanwhile; the guard cleans up
+                continue;
             }
             if self
                 .out
@@ -274,11 +255,10 @@ impl Client {
                 Some(rx) => rx.await,
                 None => continue,
             };
-            guard.rx = None; // answered (or failed): nothing for the guard to do
+            guard.rx = None;
             if let Ok(reply) = reply {
                 return Ok(reply);
             }
-            // The connection dropped: `fail_pending` removed our entry.
             if recv_channel.is_none() {
                 return Err(Error::Connection("connection lost".into()));
             }
@@ -413,7 +393,6 @@ impl Client {
     fn on_frame(&self, frame: Frame) {
         match frame {
             Frame::Ok { req_id } => {
-                // The broker's OK to a RECV_CANCEL: nothing more will come for that RECV.
                 if self.cancelled.remove(&req_id).is_none() {
                     self.complete(req_id, Reply::Ok);
                 }
@@ -423,7 +402,6 @@ impl Client {
                 code,
                 message,
             } => {
-                // An ERR for a cancelled RECV (e.g. "flushed") ends it too.
                 if self.cancelled.remove(&req_id).is_none() {
                     self.complete(req_id, Reply::Err(code, message));
                 }
@@ -445,7 +423,6 @@ impl Client {
             return;
         };
         if let Err(Reply::Payload(payload)) = pending.tx.send(reply) {
-            // The caller went away right as the result arrived: keep the message.
             if let Some(channel) = pending.recv_channel {
                 self.keep_returned(channel, payload);
             }
@@ -499,7 +476,6 @@ impl Client {
         });
     }
 
-    /// Re-adds our memberships after a broker restart, which lost them. Best effort.
     async fn refresh_memberships(&self) {
         let memberships: Vec<_> = self.memberships.iter().map(|m| m.clone()).collect();
         for (group, channel) in memberships {
@@ -575,7 +551,6 @@ async fn sweeper(client: Weak<Client>) {
     }
 }
 
-/// Connects, runs the connection, and reconnects with backoff until `close()`.
 async fn connection(
     client: Weak<Client>,
     mut out_rx: mpsc::Receiver<(u64, Bytes)>,
@@ -616,7 +591,6 @@ async fn connection(
             }
             return;
         };
-        // Order matters: requests check the generation after registering (see `request`).
         c.generation.fetch_add(1, Ordering::SeqCst);
         let _ = state.send(State::Connecting(Some(reason)));
         c.fail_pending();
@@ -630,7 +604,6 @@ async fn connection(
     }
 }
 
-/// 50 ms × 2ⁿ, capped at 2 s, with jitter (half to all of it). No wait on attempt 0.
 fn backoff(attempt: u32) -> Duration {
     if attempt == 0 {
         return Duration::ZERO;
@@ -676,15 +649,12 @@ struct Link<'a> {
     client: &'a Weak<Client>,
     out_rx: &'a mut mpsc::Receiver<(u64, Bytes)>,
     state: &'a watch::Sender<State>,
-    /// The broker's id from the last WELCOME: a new id means the broker restarted.
     server_id: &'a mut Option<String>,
     bounce: &'a Notify,
-    /// Set once the handshake succeeds.
     up: bool,
 }
 
 impl Link<'_> {
-    /// Connects and runs one connection. Returns why it ended.
     async fn connect_and_run(&mut self) -> String {
         let host = &self.cfg.host;
         match timeout(
@@ -702,7 +672,6 @@ impl Link<'_> {
         }
     }
 
-    /// Handshake, then the read/write loop. Returns why the connection ended.
     async fn run<S>(&mut self, stream: S) -> String
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -780,8 +749,6 @@ impl Link<'_> {
                     let Some(first) = frame else { return "client dropped".into() };
                     let mut next = Some(first);
                     while let Some((frame_generation, frame)) = next {
-                        // Frames made for an older connection: their requests have failed
-                        // or will retry.
                         if frame_generation == generation && sink.feed(frame).await.is_err() {
                             return "write failed".into();
                         }

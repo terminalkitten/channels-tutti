@@ -1,5 +1,3 @@
-"""fork() after using the layer, as gunicorn and uvicorn workers do: both sides work."""
-
 import subprocess
 import sys
 

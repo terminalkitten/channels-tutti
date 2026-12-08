@@ -1,9 +1,3 @@
-//! Broker state: connected processes, normal-channel queues with their waiters, groups.
-//!
-//! Lock order: a `channels` or `groups` shard first, then a connection's `recv_waits`
-//! mutex; a `grace` shard before a `procs` shard. Never the other way round, and never
-//! hold a guard across an `.await`.
-
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -78,7 +72,6 @@ fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
             _ => None,
         };
         match (step, star) {
-            // `len`: how far the pattern advances (1, or a whole `[...]` class).
             (Some(len), _) => {
                 p += len;
                 n += 1;
@@ -112,14 +105,11 @@ fn class_match(pattern: &[u8], c: u8) -> Option<usize> {
     (set.contains(&c) != negate).then_some(end + 1)
 }
 
-/// A connected client, shared between its connection task and the state.
 pub struct Conn {
     pub id: u64,
     pub proc_key: String,
     tx: mpsc::Sender<Bytes>,
-    /// Outstanding RECVs: req_id → channel. Lets RECV_CANCEL and disconnect find waiters.
     recv_waits: Mutex<HashMap<u32, String>>,
-    /// Memberships this connection added: `--max-groups-per-conn` counts these.
     added: Mutex<HashSet<(String, String)>>,
 }
 
@@ -142,7 +132,6 @@ impl Conn {
     }
 
     fn waits(&self) -> MutexGuard<'_, HashMap<u32, String>> {
-        // A poisoned map is still a valid map: a panic elsewhere doesn't corrupt it.
         self.recv_waits
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -163,7 +152,6 @@ struct Waiter {
 #[derive(Default)]
 struct Channel {
     items: VecDeque<(Instant, Bytes)>,
-    /// Only non-empty while `items` has no live message.
     waiters: VecDeque<Waiter>,
 }
 
@@ -172,7 +160,6 @@ impl Channel {
         self.items.is_empty() && self.waiters.is_empty()
     }
 
-    /// Pops the first live message, dropping expired ones; returns the bytes freed too.
     fn pop_live(&mut self, now: Instant, expired: &AtomicU64) -> (Option<Bytes>, usize) {
         let mut freed = 0;
         while let Some((expires, payload)) = self.items.pop_front() {
@@ -185,7 +172,6 @@ impl Channel {
         (None, freed)
     }
 
-    /// Drops expired messages; returns the bytes freed.
     fn drop_expired(&mut self, now: Instant, expired: &AtomicU64) -> usize {
         let mut freed = 0;
         self.items.retain(|(expires, payload)| {
@@ -200,7 +186,6 @@ impl Channel {
     }
 }
 
-/// Messages for a disconnected process, kept until it reconnects or `until` passes.
 struct Grace {
     until: Instant,
     items: VecDeque<(Instant, Vec<String>, Bytes)>,
@@ -213,9 +198,7 @@ pub struct State {
     procs: DashMap<String, Arc<Conn>>,
     channels: DashMap<String, Channel>,
     groups: DashMap<String, HashMap<String, Instant>>,
-    /// Grace buffers of disconnected processes, by process key.
     grace: DashMap<String, Grace>,
-    /// Payload bytes in `channels` and `grace`, against `max_queued_bytes`.
     queued_bytes: AtomicUsize,
     pub metrics: crate::metrics::Metrics,
 }
@@ -237,7 +220,6 @@ impl State {
     /// Registers a process. `None` if its key is already connected. Messages kept for
     /// it while it was away are queued first, ahead of anything sent from now on.
     pub fn register(&self, proc_key: String, tx: mpsc::Sender<Bytes>) -> Option<Arc<Conn>> {
-        // Held until the process is in `procs`: a concurrent `deliver` waits on it.
         let grace = self.grace.entry(proc_key.clone());
         let Entry::Vacant(slot) = self.procs.entry(proc_key) else {
             return None;
@@ -310,7 +292,6 @@ impl State {
         let now = Instant::now();
         let mut ch = self.channels.entry(channel.to_owned()).or_default();
         while let Some(waiter) = ch.waiters.pop_front() {
-            // Not in its map any more: cancelled concurrently, skip it.
             if waiter.conn.waits().remove(&waiter.req_id).is_none() {
                 continue;
             }
@@ -331,7 +312,6 @@ impl State {
         }
         let capacity = self.limits.capacity(channel);
         if ch.items.len() >= capacity {
-            // Expired items still count until removed; drop them before refusing.
             let freed = ch.drop_expired(now, &self.metrics.dropped_expired);
             self.release(freed);
             if ch.items.len() >= capacity {
@@ -384,8 +364,6 @@ impl State {
             !added.contains(&key) && added.len() >= max
         };
         if at_limit {
-            // Forget memberships that have expired or were discarded by others since. The
-            // set leaves its mutex meanwhile: lock order puts `groups` first.
             let mut added = std::mem::take(&mut *conn.added());
             added.retain(|(g, c)| self.groups.get(g).is_some_and(|m| m.contains_key(c)));
             let full = added.len() >= max;
@@ -444,14 +422,11 @@ impl State {
         }
     }
 
-    /// DELIVER to a process. If it's disconnected, into its grace buffer; dropped if it
-    /// has none (never connected, or away too long) or its outbound queue is full.
     fn deliver(&self, proc_key: &str, local_ids: Vec<String>, ttl: Duration, payload: Bytes) {
         if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
             return self.push_deliver(&conn, local_ids, payload);
         }
         let Some(mut grace) = self.grace.get_mut(proc_key) else {
-            // It may have just reconnected, taking its grace buffer with it.
             if let Some(conn) = self.procs.get(proc_key).map(|c| c.clone()) {
                 self.push_deliver(&conn, local_ids, payload);
             }
@@ -474,7 +449,6 @@ impl State {
         }
         let expires = tutti_protocol::expiry_deadline(ttl).min(grace.until);
         grace.bytes += payload.len();
-        // Copy, as in `send_normal`: don't pin the connection's read buffer.
         grace
             .items
             .push_back((expires, local_ids, Bytes::copy_from_slice(&payload)));
@@ -595,7 +569,6 @@ impl State {
         });
     }
 
-    /// Counts `n` more buffered bytes, unless that would pass `max_queued_bytes`.
     fn reserve(&self, n: usize) -> bool {
         let max = self.limits.max_queued_bytes;
         self.queued_bytes
@@ -609,7 +582,6 @@ impl State {
         self.queued_bytes.fetch_sub(n, Ordering::Relaxed);
     }
 
-    /// Normal channels, groups and queued payload bytes, for the metrics.
     pub fn sizes_for_metrics(&self) -> (usize, usize, usize) {
         (
             self.channels.len(),
@@ -795,7 +767,7 @@ mod tests {
             grace_max_bytes: 0,
             ..Limits::default()
         };
-        assert_eq!(limits.capacity("a.b"), 5); // first match wins
+        assert_eq!(limits.capacity("a.b"), 5);
         assert_eq!(limits.capacity("c"), 1);
     }
 
@@ -810,11 +782,11 @@ mod tests {
         let (b, _rb) = conn(&s, "b!");
         s.group_add(&a, "g", "x").unwrap();
         s.group_add(&a, "g", "y").unwrap();
-        s.group_add(&a, "g", "y").unwrap(); // a refresh isn't a new member
+        s.group_add(&a, "g", "y").unwrap();
         assert_eq!(s.group_add(&b, "g", "z"), Err(ErrorCode::LimitExceeded));
         s.group_add(&a, "h", "x").unwrap();
         assert_eq!(s.group_add(&a, "i", "x"), Err(ErrorCode::LimitExceeded));
-        s.group_discard(&b, "g", "x"); // discarded by someone else: frees a's slot
+        s.group_discard(&b, "g", "x");
         s.group_add(&a, "i", "x").unwrap();
     }
 

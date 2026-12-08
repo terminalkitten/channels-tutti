@@ -1,5 +1,3 @@
-"""Group behaviour beyond the reference suite: fan-out across and within processes."""
-
 import asyncio
 
 import pytest

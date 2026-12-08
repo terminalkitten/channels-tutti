@@ -1,5 +1,3 @@
-"""Settings for the Tutti test project: tests, manual QA, demos and benchmarks."""
-
 import os
 from pathlib import Path
 

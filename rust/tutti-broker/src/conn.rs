@@ -1,5 +1,3 @@
-//! One client connection: handshake, then a reader (this task) and a writer task.
-
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +24,6 @@ use crate::metrics;
 use crate::state::{Conn, State};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a closing connection gets to flush its last frames (e.g. GOODBYE).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -65,7 +62,6 @@ where
 {
     let (mut sink, mut source) = Framed::new(stream, codec(opts.max_frame_length)).split();
 
-    // Handshake. A failed write only means the client is gone: nothing to clean up yet.
     let mut nonce = [0u8; NONCE_LEN];
     if getrandom::fill(&mut nonce).is_err() {
         tracing::error!("no system randomness, refusing connection");
@@ -103,7 +99,6 @@ where
             } else if !is_valid_proc_key(&proc_key) {
                 Some(goodbye::BAD_PROC_KEY)
             } else if !auth.is_empty() {
-                // ponytail: no secret support until Phase 3; a client sending auth expects one.
                 Some(goodbye::UNAUTHORIZED)
             } else {
                 None
@@ -188,7 +183,6 @@ where
     state.on_disconnect(&conn);
     state.metrics.connections.fetch_sub(1, Ordering::Relaxed);
     tracing::debug!(?reason, "disconnected");
-    // The writer ends once every sender is gone: this one, and any held by in-flight sends.
     drop(conn);
     if !writer_done {
         match timeout(DRAIN_TIMEOUT, &mut writer).await {
@@ -205,7 +199,6 @@ where
     }
 }
 
-/// Reads and dispatches frames. Returns the GOODBYE reason, if the broker ends the connection.
 async fn read_loop<S>(
     source: &mut Source<S>,
     state: &State,
@@ -282,7 +275,6 @@ fn ttl(ms: u32) -> Duration {
     Duration::from_millis(ms.into())
 }
 
-/// Handles one request. `Err(())` means a frame a client must never send.
 fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Frame>, ()> {
     const BAD_CHANNEL: &str = "invalid channel name";
     const BAD_GROUP: &str = "invalid group name";
@@ -359,7 +351,6 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
         }
         Frame::Flush { req_id } => ok_or_err(req_id, state.flush()),
         Frame::Ping { nonce } => Frame::Pong { nonce },
-        // A second HELLO, or a broker → client frame.
         _ => return Err(()),
     }))
 }

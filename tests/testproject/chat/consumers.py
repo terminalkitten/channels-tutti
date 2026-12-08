@@ -1,5 +1,3 @@
-"""Consumers that exercise every channel layer feature (PLAN.md §10.1)."""
-
 import asyncio
 import json
 from typing import Any
@@ -14,8 +12,6 @@ from channels.generic.websocket import (
 
 WORKER_CHANNEL = "worker-tasks"
 
-# Sent through the layer next to the client's payload by JsonEchoConsumer: one value of
-# every type a channel layer must round-trip.
 ECHO_EXTRAS: dict[str, Any] = {
     "bytes": b"\x00\x01tutti\xff",
     "empty_bytes": b"",
@@ -53,7 +49,6 @@ def to_json(value: Any) -> Any:
 
 
 def type_names(value: Any) -> Any:
-    """The type name of every leaf (and container) in ``value``."""
     if isinstance(value, dict):
         return {k: type_names(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -62,8 +57,6 @@ def type_names(value: Any) -> Any:
 
 
 class ChatConsumer(AsyncWebsocketConsumer):
-    """Group chat: exercises group_add, group_discard and group_send."""
-
     async def connect(self) -> None:
         self.group = f"chat.{self.scope['url_route']['kwargs']['room']}"
         await self.channel_layer.group_add(self.group, self.channel_name)
@@ -82,8 +75,6 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
 
 class SyncChatConsumer(WebsocketConsumer):
-    """ChatConsumer as a sync consumer (same groups): async_to_sync from its thread."""
-
     def connect(self) -> None:
         self.group = f"chat.{self.scope['url_route']['kwargs']['room']}"
         async_to_sync(self.channel_layer.group_add)(self.group, self.channel_name)
@@ -148,7 +139,6 @@ class StreamConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_send(
                 self.group, {"type": "stream.chunk", "seq": seq, "text": f"tok{seq} "}
             )
-            # Yield between tokens, like a real stream, so viewers can keep up.
             await asyncio.sleep(0)
         await self.channel_layer.group_send(self.group, {"type": "stream.done", "count": count})
 

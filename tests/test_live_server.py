@@ -92,13 +92,11 @@ async def test_chat_across_processes_survives_a_broker_restart(servers):
             for port in ports
             for _ in range(2)
         ]
-        await asyncio.sleep(0.2)  # every consumer has joined the group
+        await asyncio.sleep(0.2)
         await chat_round(clients, "before")
 
         broker.restart(hard=True)
 
-        # Reconnects and group re-adds happen in the background: probe until a message
-        # from the first client reaches everyone, then drain the stragglers.
         deadline = time.monotonic() + 15
         while True:
             assert time.monotonic() < deadline, "chat didn't recover after the restart"

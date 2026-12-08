@@ -1,7 +1,4 @@
-//! Broker integration tests: raw protocol clients against a real broker on a temp socket.
-//! Each `docs/PROTOCOL.md` §5 (Semantics) bullet has at least one test here.
-
-#![allow(clippy::unwrap_used)] // test helpers: a failed unwrap is a failed test
+#![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -200,8 +197,6 @@ fn result(req_id: u32, payload: &'static [u8]) -> Frame {
     }
 }
 
-// Handshake
-
 #[tokio::test]
 async fn handshake_and_ping() {
     let b = broker(&[]).await;
@@ -242,7 +237,7 @@ async fn handshake_rejections() {
     c.goodbye("bad_proc_key").await;
 
     let mut c = Client::raw(&b.path).await;
-    c.hello("specific.dotted!").await; // the process key is only the token
+    c.hello("specific.dotted!").await;
     c.goodbye("bad_proc_key").await;
 
     let mut c = Client::raw(&b.path).await;
@@ -270,7 +265,6 @@ async fn handshake_rejections() {
 async fn proc_key_is_free_again_after_disconnect() {
     let b = broker(&[]).await;
     drop(b.client("a!").await);
-    // The broker notices the close asynchronously.
     for _ in 0..50 {
         let mut c = Client::raw(&b.path).await;
         c.hello("a!").await;
@@ -281,8 +275,6 @@ async fn proc_key_is_free_again_after_disconnect() {
     }
     panic!("proc key never released");
 }
-
-// Name validation
 
 #[tokio::test]
 async fn invalid_names_are_rejected() {
@@ -310,8 +302,6 @@ async fn invalid_names_are_rejected() {
     b.shutdown().await;
 }
 
-// SEND to a specific channel
-
 #[tokio::test]
 async fn send_to_specific_channel_delivers_to_owner() {
     let b = broker(&[]).await;
@@ -319,7 +309,6 @@ async fn send_to_specific_channel_delivers_to_owner() {
     let mut p2 = b.client("p2!").await;
     p1.ok(send(1, "specific.p2!abc", b"hi")).await;
     assert_eq!(p2.recv().await, deliver(&["abc"], b"hi"));
-    // Not connected: dropped, still OK.
     p1.ok(send(2, "specific.gone!abc", b"hi")).await;
     p1.quiet().await;
     b.shutdown().await;
@@ -330,7 +319,6 @@ async fn specific_channels_route_by_token_under_any_prefix() {
     let b = broker(&[]).await;
     let mut p1 = b.client("p1!").await;
     let mut p2 = b.client("p2!").await;
-    // channels_redis-style names: f"{prefix}.{client_prefix}!{id}" for any prefix.
     p1.ok(send(1, "specific.p2!a", b"1")).await;
     p1.ok(send(2, "worker.p2!b", b"2")).await;
     p1.ok(send(3, "p2!c", b"3")).await;
@@ -339,8 +327,6 @@ async fn specific_channels_route_by_token_under_any_prefix() {
     assert_eq!(p2.recv().await, deliver(&["c"], b"3"));
     b.shutdown().await;
 }
-
-// SEND to a normal channel
 
 #[tokio::test]
 async fn send_to_normal_channel_serves_waiter_first() {
@@ -379,8 +365,6 @@ async fn capacity_globs_override_the_default() {
     b.shutdown().await;
 }
 
-// RECV
-
 #[tokio::test]
 async fn recv_skips_expired_messages() {
     let b = broker(&[]).await;
@@ -406,7 +390,6 @@ async fn recv_cancel_removes_the_waiter() {
     let mut tx = b.client("tx!").await;
     rx.send(recv(1, "q")).await;
     rx.ok(Frame::RecvCancel { req_id: 1 }).await;
-    // Unknown req_id: still OK.
     rx.ok(Frame::RecvCancel { req_id: 999 }).await;
     tx.ok(send(2, "q", b"kept")).await;
     rx.quiet().await;
@@ -439,13 +422,10 @@ async fn each_message_goes_to_one_receiver() {
     r1.quiet().await;
     tx.ok(send(1, "q", b"a")).await;
     tx.ok(send(2, "q", b"b")).await;
-    // Waiters are served in RECV order.
     assert_eq!(r1.recv().await, result(1, b"a"));
     assert_eq!(r2.recv().await, result(1, b"b"));
     b.shutdown().await;
 }
-
-// Groups
 
 #[tokio::test]
 async fn group_send_delivers_once_per_process() {
@@ -458,7 +438,6 @@ async fn group_send_delivers_once_per_process() {
     {
         p1.ok(group_add(i as u32, "chat", ch)).await;
     }
-    // The sender is a member too: its DELIVER is routed before the OK reply.
     p1.send(group_send(10, "chat", b"m")).await;
     let Frame::Deliver {
         mut local_ids,
@@ -475,7 +454,6 @@ async fn group_send_delivers_once_per_process() {
     assert_eq!(p1.recv().await, Frame::Ok { req_id: 10 });
     assert_eq!(p2.recv().await, deliver(&["c"], b"m"));
     p1.quiet().await;
-    // The normal member got it queued, as with SEND.
     assert_eq!(p2.call(recv(11, "worker")).await, result(11, b"m"));
     b.shutdown().await;
 }
@@ -485,7 +463,7 @@ async fn group_add_refresh_and_discard() {
     let b = broker(&[]).await;
     let mut c = b.client("p!").await;
     c.ok(group_add(1, "g", "specific.p!a")).await;
-    c.ok(group_add(2, "g", "specific.p!a")).await; // refresh: still one member
+    c.ok(group_add(2, "g", "specific.p!a")).await;
     c.send(group_send(3, "g", b"1")).await;
     assert_eq!(c.recv().await, deliver(&["a"], b"1"));
     assert_eq!(c.recv().await, Frame::Ok { req_id: 3 });
@@ -495,7 +473,6 @@ async fn group_add_refresh_and_discard() {
         channel: "specific.p!a".into(),
     })
     .await;
-    // Discarding twice, or from an unknown group, is fine.
     c.ok(Frame::GroupDiscard {
         req_id: 5,
         group: "g".into(),
@@ -525,7 +502,7 @@ async fn group_send_ignores_full_normal_channels() {
     let mut c = b.client("p!").await;
     c.ok(group_add(1, "g", "worker")).await;
     c.ok(group_send(2, "g", b"1")).await;
-    c.ok(group_send(3, "g", b"2")).await; // full: silently dropped, still OK
+    c.ok(group_send(3, "g", b"2")).await;
     assert_eq!(c.call(recv(4, "worker")).await, result(4, b"1"));
     b.shutdown().await;
 }
@@ -543,8 +520,6 @@ async fn groups_survive_a_reconnect_with_the_same_proc_key() {
     assert_eq!(c.recv().await, Frame::Ok { req_id: 2 });
     b.shutdown().await;
 }
-
-// FLUSH
 
 #[tokio::test]
 async fn flush_clears_everything_and_fails_waiters() {
@@ -579,8 +554,6 @@ async fn flush_can_be_disabled() {
     );
     b.shutdown().await;
 }
-
-// Ordering
 
 #[tokio::test]
 async fn messages_from_one_sender_arrive_in_order() {
@@ -628,8 +601,6 @@ async fn messages_from_one_sender_arrive_in_order() {
     b.shutdown().await;
 }
 
-// Heartbeat and bad input
-
 #[tokio::test]
 async fn idle_connections_are_closed_after_three_heartbeats() {
     let b = broker(&["--heartbeat-ms", "100"]).await;
@@ -659,7 +630,7 @@ async fn oversized_frames_close_the_connection() {
 async fn unknown_opcode_with_req_id_gets_err_and_stays_connected() {
     let b = broker(&[]).await;
     let mut c = b.client("p!").await;
-    c.send_raw(vec![0x92, 0x70, 0x05]).await; // [0x70, req_id=5]
+    c.send_raw(vec![0x92, 0x70, 0x05]).await;
     let Frame::Err {
         req_id: 5,
         code: ErrorCode::BadFrame,
@@ -679,15 +650,13 @@ async fn unknown_opcode_with_req_id_gets_err_and_stays_connected() {
 async fn malformed_frames_close_the_connection() {
     let b = broker(&[]).await;
     let mut c = b.client("p!").await;
-    c.send_raw(vec![0x92, 0x02, 0xc0]).await; // SEND with too few fields
+    c.send_raw(vec![0x92, 0x02, 0xc0]).await;
     c.goodbye("bad_frame").await;
     let mut c = b.client("q!").await;
-    c.send(Frame::Ok { req_id: 1 }).await; // broker → client frame
+    c.send(Frame::Ok { req_id: 1 }).await;
     c.goodbye("bad_frame").await;
     b.shutdown().await;
 }
-
-// Listeners and shutdown
 
 #[tokio::test]
 async fn tcp_listener_works() {
@@ -754,7 +723,6 @@ async fn unix_socket_mode_stale_socket_and_cleanup() {
         let url = format!("unix://{}", dir.path().join(name).display());
         Config::try_parse_from(["tutti-broker", "--listen", &url]).unwrap()
     };
-    // A stale socket from a crashed run is replaced.
     drop(std::os::unix::net::UnixListener::bind(dir.path().join("s.sock")).unwrap());
     let server = Server::bind(&listen("s.sock")).await.unwrap();
     let path = dir.path().join("s.sock");
@@ -762,7 +730,6 @@ async fn unix_socket_mode_stale_socket_and_cleanup() {
     assert_eq!(mode, 0o600);
     server.run(async {}).await;
     assert!(!path.exists(), "socket file removed on shutdown");
-    // A regular file is never removed.
     std::fs::write(dir.path().join("file"), b"").unwrap();
     assert!(Server::bind(&listen("file")).await.is_err());
     assert!(dir.path().join("file").exists());

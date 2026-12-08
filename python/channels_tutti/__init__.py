@@ -1,5 +1,3 @@
-"""Tutti: a fast Rust-powered channel layer for Django Channels."""
-
 from importlib.metadata import version
 
 from channels_tutti.layer import TuttiLayer

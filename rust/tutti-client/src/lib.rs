@@ -1,5 +1,3 @@
-//! `channels_tutti._core`: the Rust side of the Python channel layer.
-
 pub mod client;
 mod convert;
 mod py;

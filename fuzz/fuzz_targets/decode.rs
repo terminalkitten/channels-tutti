@@ -1,5 +1,3 @@
-//! The decoder must never panic on network input, and what it accepts must survive a
-//! round trip through the encoder.
 #![no_main]
 
 use bytes::Bytes;

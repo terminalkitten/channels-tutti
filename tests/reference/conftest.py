@@ -64,7 +64,6 @@ def _redis_client() -> redis.Redis:
 
 
 def _require_redis() -> None:
-    """Skip (or fail, with TUTTI_REQUIRE_REDIS=1) when no Redis server is reachable."""
     global _redis_checked, _redis_error
     if not _redis_checked:
         _redis_checked = True
@@ -118,5 +117,4 @@ def make_layer(request: pytest.FixtureRequest, backend: str) -> Iterator[LayerFa
 
 @pytest.fixture
 def layer(make_layer: LayerFactory) -> Any:
-    """A layer with default settings."""
     return make_layer()

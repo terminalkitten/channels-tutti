@@ -1,6 +1,3 @@
-//! Frame encode/decode, and the ADR-010 question: would a fixed binary envelope beat
-//! msgpack? `fixed_*` is a sketch of that layout (opcode u8, req_id u32, u16-length
-//! strings, u32-length payload), just enough to measure.
 #![allow(clippy::unwrap_used)]
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};

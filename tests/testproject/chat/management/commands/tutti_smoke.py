@@ -1,5 +1,3 @@
-"""``python manage.py tutti_smoke``: a quick end-to-end check of the configured channel layer."""
-
 import asyncio
 import time
 import uuid
@@ -27,7 +25,6 @@ def _expect(got: dict, want: dict, what: str) -> None:
 
 
 async def smoke(layer: Any, timeout: float, fan_out: int) -> None:
-    """Send and receive on a specific channel, a normal channel, and through a group."""
     tag = uuid.uuid4().hex[:12]
 
     specific = await layer.new_channel()

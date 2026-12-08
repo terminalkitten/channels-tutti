@@ -1,5 +1,3 @@
-"""Cancelled receives: no leaked requests, no lost messages (plan §7.5)."""
-
 import asyncio
 import contextlib
 import time

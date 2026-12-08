@@ -15,7 +15,6 @@ use pyo3::types::{
 };
 use rmp::encode as wr;
 
-/// msgpack-python's default nesting limit (pack 1024, unpack 1023: close enough).
 const MAX_DEPTH: usize = 1024;
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) {
@@ -32,7 +31,6 @@ fn write(out: &mut Vec<u8>, obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<()
     if depth > MAX_DEPTH {
         return Err(PyValueError::new_err("recursion limit exceeded"));
     }
-    // Most common first: message dicts are mostly str keys and str/int values.
     if let Ok(s) = obj.cast::<PyString>() {
         ok(wr::write_str(out, s.to_str()?));
     } else if let Ok(d) = obj.cast::<PyDict>() {
@@ -94,7 +92,6 @@ pub fn decode<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     Ok(value)
 }
 
-/// Reads msgpack straight into Python objects, without an intermediate tree.
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -210,7 +207,6 @@ impl<'a> Reader<'a> {
         n: usize,
         depth: usize,
     ) -> PyResult<Bound<'py, PyAny>> {
-        // Each item takes at least a byte: refuse lengths the input can't hold.
         if n > self.buf.len() - self.pos {
             return Err(incomplete());
         }

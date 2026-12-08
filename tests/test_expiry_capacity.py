@@ -1,5 +1,3 @@
-"""Expiry and capacity: Tutti's broker-side settings and its local queues."""
-
 import asyncio
 import time
 
@@ -15,7 +13,6 @@ async def wait_delivered(layer, n):
 
 
 async def test_full_local_queue_drops_the_oldest(tutti_layer_factory):
-    """Deviation #1: no ChannelFull for another process's specific channel."""
     sender, owner = tutti_layer_factory(capacity=3), tutti_layer_factory(capacity=3)
     channel = await owner.new_channel()
     for i in range(5):
