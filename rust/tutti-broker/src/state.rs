@@ -90,19 +90,18 @@ fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
 /// Matches `[seq]` / `[!seq]` at the start of `pattern` against `c`. Returns the class's
 /// length in the pattern on a match. An unclosed `[` is a literal, as in fnmatch.
 fn class_match(pattern: &[u8], c: u8) -> Option<usize> {
+    let negate = pattern.get(1) == Some(&b'!');
+    let start = 1 + usize::from(negate);
+    // A `]` right after `[` or `[!` is a member, not the end.
     let Some(end) = pattern
         .iter()
-        .skip(2)
+        .skip(start + 1)
         .position(|b| *b == b']')
-        .map(|i| i + 2)
+        .map(|i| i + start + 1)
     else {
         return (c == b'[').then_some(1);
     };
-    let (negate, set) = match pattern[1] {
-        b'!' => (true, &pattern[2..end]),
-        _ => (false, &pattern[1..end]),
-    };
-    (set.contains(&c) != negate).then_some(end + 1)
+    (pattern[start..end].contains(&c) != negate).then_some(end + 1)
 }
 
 pub struct Conn {
@@ -847,6 +846,11 @@ mod tests {
             ("[!ab]x", "bx", false),
             ("[!ab]x", "cx", true),
             ("[ab", "[ab", true),
+            ("[]a]x", "]x", true),
+            ("[!]a]x", "]x", false),
+            ("[!]a]x", "bx", true),
+            ("[!]", "[!]", true),
+            ("[!]", "x", false),
             ("worker", "worker", true),
             ("worker", "worker2", false),
         ] {
