@@ -62,10 +62,19 @@ pub struct Config {
     #[arg(long, env = "TUTTI_MAX_GROUPS_PER_CONN", default_value_t = 100_000)]
     pub max_groups_per_conn: usize,
 
-    /// Payload bytes buffered across all channels and grace buffers; a SEND beyond it
-    /// fails with `limit_exceeded`.
+    /// Bytes buffered across all channels and grace buffers (payload, name and 64 bytes
+    /// per message); a SEND beyond it fails with `limit_exceeded`.
     #[arg(long, env = "TUTTI_MAX_QUEUED_BYTES", default_value_t = 512 << 20)]
     pub max_queued_bytes: usize,
+
+    /// Most RECVs one connection may have waiting; beyond it, `limit_exceeded`.
+    #[arg(long, env = "TUTTI_MAX_RECV_WAITERS", default_value_t = 10_000)]
+    pub max_recv_waiters: usize,
+
+    /// Longest message TTL, in seconds; longer TTLs from clients are cut to it.
+    #[arg(long, env = "TUTTI_MAX_TTL", default_value_t = 86400,
+          value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_ttl: u64,
 
     /// Serve Prometheus metrics over HTTP on this address, e.g. 127.0.0.1:9100.
     #[arg(long, env = "TUTTI_METRICS_LISTEN")]

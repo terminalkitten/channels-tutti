@@ -81,7 +81,16 @@ Every flag also reads an environment variable, shown in brackets.
 : Largest accepted frame, in bytes. Default: 1 MiB.
 
 `--max-queued-bytes` [`TUTTI_MAX_QUEUED_BYTES`]
-: Payload bytes buffered across all channels; a send beyond it fails. Default: 512 MiB.
+: Bytes buffered across all channels and grace buffers; a send beyond it fails. Each message
+  counts its payload, its channel name and 64 bytes. Default: 512 MiB.
+
+`--max-recv-waiters` [`TUTTI_MAX_RECV_WAITERS`]
+: Most receives one connection may have waiting; beyond it, receive fails with
+  `limit_exceeded`. Default: `10000`.
+
+`--max-ttl` [`TUTTI_MAX_TTL`]
+: Longest message expiry, in seconds; a longer `expiry` from the layer is cut to it.
+  Default: `86400`.
 
 `--max-members-per-group` [`TUTTI_MAX_MEMBERS_PER_GROUP`]
 : Most members per group. Default: `100000`.

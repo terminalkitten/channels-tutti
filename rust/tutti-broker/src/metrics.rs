@@ -98,7 +98,7 @@ pub fn render(state: &State) -> String {
     metric(
         "queued_bytes",
         "gauge",
-        "Payload bytes buffered in channels and grace buffers.",
+        "Bytes buffered in channels and grace buffers, with per-message overhead.",
         &gauge(queued_bytes),
     );
     metric(

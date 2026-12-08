@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `tutti-broker`: `--max-recv-waiters` caps the receives one connection may have waiting
+  (default 10 000), and `--max-ttl` caps message expiry (default one day).
+
 ### Changed
 
 - Python 3.11 or newer is required. Python 3.10 is end of life.
+- `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
+  of overhead, so empty messages to many channels can't use unbounded memory.
 
 ## [0.1.0-rc.2] - 2026-12-08
 

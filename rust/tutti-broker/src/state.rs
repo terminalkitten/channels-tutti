@@ -25,10 +25,14 @@ pub struct Limits {
     pub max_members_per_group: usize,
     /// Memberships one connection may have added (that still exist).
     pub max_groups_per_conn: usize,
-    /// Payload bytes buffered across all queues and grace buffers.
+    /// Bytes buffered across all queues and grace buffers, with per-message overhead.
     pub max_queued_bytes: usize,
     /// Largest frame the codec writes; DELIVERs are split to fit.
     pub max_frame_length: usize,
+    /// RECVs one connection may have waiting.
+    pub max_recv_waiters: usize,
+    /// Longest TTL a message may ask for.
+    pub max_ttl: Duration,
 }
 
 impl Default for Limits {
@@ -44,6 +48,8 @@ impl Default for Limits {
             max_groups_per_conn: 100_000,
             max_queued_bytes: 512 << 20,
             max_frame_length: tutti_protocol::DEFAULT_MAX_FRAME_LENGTH as usize,
+            max_recv_waiters: 10_000,
+            max_ttl: Duration::from_secs(86400),
         }
     }
 }
@@ -161,6 +167,17 @@ struct Waiter {
     req_id: u32,
 }
 
+/// What a queued message counts against `max_queued_bytes`: its payload, the name it's
+/// queued under, and a fixed overhead, so empty messages aren't free.
+fn cost(name_len: usize, payload_len: usize) -> usize {
+    const OVERHEAD: usize = 64;
+    payload_len + name_len + OVERHEAD
+}
+
+fn ids_len<S: AsRef<str>>(local_ids: &[S]) -> usize {
+    local_ids.iter().map(|id| id.as_ref().len()).sum()
+}
+
 #[derive(Default)]
 struct Channel {
     items: VecDeque<(Instant, Bytes)>,
@@ -172,10 +189,22 @@ impl Channel {
         self.items.is_empty() && self.waiters.is_empty()
     }
 
-    fn pop_live(&mut self, now: Instant, expired: &AtomicU64) -> (Option<Bytes>, usize) {
+    fn charged(&self, name_len: usize) -> usize {
+        self.items
+            .iter()
+            .map(|(_, p)| cost(name_len, p.len()))
+            .sum()
+    }
+
+    fn pop_live(
+        &mut self,
+        name_len: usize,
+        now: Instant,
+        expired: &AtomicU64,
+    ) -> (Option<Bytes>, usize) {
         let mut freed = 0;
         while let Some((expires, payload)) = self.items.pop_front() {
-            freed += payload.len();
+            freed += cost(name_len, payload.len());
             if expires > now {
                 return (Some(payload), freed);
             }
@@ -184,12 +213,12 @@ impl Channel {
         (None, freed)
     }
 
-    fn drop_expired(&mut self, now: Instant, expired: &AtomicU64) -> usize {
+    fn drop_expired(&mut self, name_len: usize, now: Instant, expired: &AtomicU64) -> usize {
         let mut freed = 0;
         self.items.retain(|(expires, payload)| {
             let keep = *expires > now;
             if !keep {
-                freed += payload.len();
+                freed += cost(name_len, payload.len());
                 crate::metrics::inc(expired);
             }
             keep
@@ -237,7 +266,10 @@ pub type Kept = Vec<(Vec<String>, Bytes)>;
 struct Grace {
     until: Instant,
     items: VecDeque<(Instant, Vec<String>, Bytes)>,
+    /// Payload bytes, for `grace_max_bytes`.
     bytes: usize,
+    /// What the items count against `max_queued_bytes`.
+    charged: usize,
 }
 
 pub struct State {
@@ -285,7 +317,7 @@ impl State {
         if let Entry::Occupied(grace) = grace {
             let now = Instant::now();
             let grace = grace.remove();
-            self.release(grace.bytes);
+            self.release(grace.charged);
             kept.extend(
                 grace
                     .items
@@ -319,6 +351,7 @@ impl State {
                 until: Instant::now() + self.limits.grace,
                 items: VecDeque::new(),
                 bytes: 0,
+                charged: 0,
             });
         } else {
             drop(grace);
@@ -339,6 +372,7 @@ impl State {
 
     /// SEND. The caller has validated the channel name.
     pub fn send(&self, channel: String, ttl: Duration, payload: &Bytes) -> Result<(), ErrorCode> {
+        let ttl = ttl.min(self.limits.max_ttl);
         match split_specific(&channel) {
             Some((proc_key, local_id)) => {
                 self.deliver(proc_key, &[local_id], ttl, payload);
@@ -381,14 +415,15 @@ impl State {
         }
         let capacity = self.limits.capacity(ch.key());
         if ch.items.len() >= capacity {
-            let freed = ch.drop_expired(now, &self.metrics.dropped_expired);
+            let name_len = ch.key().len();
+            let freed = ch.drop_expired(name_len, now, &self.metrics.dropped_expired);
             self.release(freed);
             if ch.items.len() >= capacity {
                 crate::metrics::inc(&self.metrics.dropped_capacity);
                 return Err(ErrorCode::ChannelFull);
             }
         }
-        if !self.reserve(payload.len()) {
+        if !self.reserve(cost(ch.key().len(), payload.len())) {
             return Err(ErrorCode::LimitExceeded);
         }
         // Copy: `payload` is a slice of the connection's read buffer, and keeping it
@@ -408,11 +443,18 @@ impl State {
         req_id: u32,
         channel: String,
     ) -> Result<Option<Bytes>, ErrorCode> {
-        if conn.waits().contains_key(&req_id) {
-            return Err(ErrorCode::BadFrame);
+        {
+            let waits = conn.waits();
+            if waits.contains_key(&req_id) {
+                return Err(ErrorCode::BadFrame);
+            }
+            if waits.len() >= self.limits.max_recv_waiters {
+                return Err(ErrorCode::LimitExceeded);
+            }
         }
         let mut ch = self.channels.entry(channel).or_default();
-        let (payload, freed) = ch.pop_live(Instant::now(), &self.metrics.dropped_expired);
+        let name_len = ch.key().len();
+        let (payload, freed) = ch.pop_live(name_len, Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
         if payload.is_some() {
             return Ok(payload);
@@ -476,6 +518,7 @@ impl State {
 
     /// GROUP_SEND: one DELIVER per connected process, normal members enqueued as SEND.
     pub fn group_send(&self, group: &str, ttl: Duration, payload: &Bytes) {
+        let ttl = ttl.min(self.limits.max_ttl);
         let now = Instant::now();
         let Some(mut members) = self.groups.get_mut(group) else {
             return;
@@ -520,17 +563,21 @@ impl State {
             return;
         }
         while grace.bytes + payload.len() > max {
-            let Some((_, _, old)) = grace.items.pop_front() else {
+            let Some((_, old_ids, old)) = grace.items.pop_front() else {
                 break;
             };
+            let freed = cost(ids_len(&old_ids), old.len());
             grace.bytes -= old.len();
-            self.release(old.len());
+            grace.charged -= freed;
+            self.release(freed);
         }
-        if !self.reserve(payload.len()) {
+        let charge = cost(ids_len(local_ids), payload.len());
+        if !self.reserve(charge) {
             return;
         }
         let expires = tutti_protocol::expiry_deadline(ttl).min(grace.until);
         grace.bytes += payload.len();
+        grace.charged += charge;
         let local_ids = local_ids.iter().map(|id| (*id).to_owned()).collect();
         grace
             .items
@@ -573,12 +620,12 @@ impl State {
         }
         for (local_ids, payload) in delivers.into_iter().rev() {
             // These are the oldest: at the byte cap, they're the ones to drop.
-            if grace.bytes + payload.len() > self.limits.grace_max_bytes
-                || !self.reserve(payload.len())
-            {
+            let charge = cost(ids_len(&local_ids), payload.len());
+            if grace.bytes + payload.len() > self.limits.grace_max_bytes || !self.reserve(charge) {
                 break;
             }
             grace.bytes += payload.len();
+            grace.charged += charge;
             grace
                 .items
                 .push_front((until, local_ids, Bytes::copy_from_slice(&payload)));
@@ -661,10 +708,11 @@ impl State {
         self.groups.clear();
         self.grace.retain(|_, g| {
             g.items.clear();
-            self.release(std::mem::take(&mut g.bytes));
+            g.bytes = 0;
+            self.release(std::mem::take(&mut g.charged));
             true
         });
-        self.channels.retain(|_, ch| {
+        self.channels.retain(|name, ch| {
             for w in ch.waiters.drain(..) {
                 if w.conn.waits().remove(&w.req_id).is_some() {
                     let message = "flushed".to_owned();
@@ -680,7 +728,7 @@ impl State {
                     }
                 }
             }
-            self.release(ch.items.iter().map(|(_, p)| p.len()).sum());
+            self.release(ch.charged(name.len()));
             false
         });
         Ok(())
@@ -693,8 +741,8 @@ impl State {
     }
 
     fn sweep_at(&self, now: Instant) {
-        self.channels.retain(|_, ch| {
-            self.release(ch.drop_expired(now, &self.metrics.dropped_expired));
+        self.channels.retain(|name, ch| {
+            self.release(ch.drop_expired(name.len(), now, &self.metrics.dropped_expired));
             !ch.is_idle()
         });
         self.groups.retain(|_, members| {
@@ -704,7 +752,7 @@ impl State {
         self.grace.retain(|_, g| {
             let keep = g.until > now;
             if !keep {
-                self.release(g.bytes);
+                self.release(g.charged);
             }
             keep
         });
@@ -1028,7 +1076,7 @@ mod tests {
     #[test]
     fn queued_bytes_limit() {
         let s = State::new(Limits {
-            max_queued_bytes: 4,
+            max_queued_bytes: cost(1, 4) + cost(1, 0),
             ..Limits::default()
         });
         s.send("q".into(), MIN, &Bytes::from_static(b"123"))
@@ -1042,6 +1090,65 @@ mod tests {
         s.send("q".into(), MIN, &Bytes::from_static(b"45")).unwrap();
         s.flush().unwrap();
         assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn empty_messages_still_count_against_queued_bytes() {
+        let s = State::new(Limits {
+            max_queued_bytes: 10_000,
+            ..Limits::default()
+        });
+        let sent = (0..10_000)
+            .take_while(|i| s.send(format!("q{i}"), MIN, &Bytes::new()).is_ok())
+            .count();
+        assert!(sent < 200, "{sent}");
+        s.flush().unwrap();
+        assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn queued_bytes_return_to_zero() {
+        let s = state(10);
+        let (c, _rx) = conn(&s, "p!");
+        s.send("q".into(), MIN, &Bytes::from_static(b"abc"))
+            .unwrap();
+        s.on_disconnect(&c);
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"de"))
+            .unwrap();
+        assert!(s.queued_bytes.load(Ordering::Relaxed) > 5);
+        let (c, _rx) = conn(&s, "p!");
+        assert!(s.recv(&c, 1, "q".into()).unwrap().is_some());
+        assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);
+        s.send("q".into(), Duration::ZERO, &Bytes::from_static(b"abc"))
+            .unwrap();
+        s.sweep_at(Instant::now() + Duration::from_secs(2));
+        assert_eq!(s.queued_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn recv_waiters_per_connection_are_capped() {
+        let s = State::new(Limits {
+            max_recv_waiters: 2,
+            ..Limits::default()
+        });
+        let (c, _rx) = conn(&s, "p!");
+        assert!(s.recv(&c, 1, "a".into()).unwrap().is_none());
+        assert!(s.recv(&c, 2, "b".into()).unwrap().is_none());
+        assert_eq!(s.recv(&c, 3, "c".into()), Err(ErrorCode::LimitExceeded));
+        s.recv_cancel(&c, 1);
+        assert!(s.recv(&c, 3, "c".into()).unwrap().is_none());
+    }
+
+    #[test]
+    fn ttl_is_clamped() {
+        let s = State::new(Limits {
+            max_ttl: Duration::from_secs(10),
+            ..Limits::default()
+        });
+        s.send("q".into(), Duration::from_secs(1 << 30), &Bytes::new())
+            .unwrap();
+        s.sweep_at(Instant::now() + Duration::from_secs(12));
+        assert_eq!(s.sizes(), (0, 0, 0));
     }
 
     #[test]
