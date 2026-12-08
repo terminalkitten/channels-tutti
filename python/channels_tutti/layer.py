@@ -112,9 +112,6 @@ class TuttiLayer(BaseChannelLayer):
         specific channels stop routing here."""
         await self._client.close()
 
-    async def close_pools(self) -> None:
-        """No-op: Tutti shares one connection per process, channels_redis pools per loop."""
-
     def stats(self) -> dict[str, Any]:
         return self._client.stats()
 

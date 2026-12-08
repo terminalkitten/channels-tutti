@@ -153,13 +153,6 @@ async def test_close_reconnects_with_a_new_process_key(tutti_layer):
     assert await tutti_layer.receive(channel) == {"type": "again"}
 
 
-async def test_close_pools_keeps_the_connection(tutti_layer):
-    channel = await tutti_layer.new_channel()
-    await tutti_layer.send(channel, {"type": "kept"})
-    await tutti_layer.close_pools()
-    assert await tutti_layer.receive(channel) == {"type": "kept"}
-
-
 async def test_unreachable_broker_raises_connection_error(tmp_path):
     layer = TuttiLayer(hosts=[f"unix://{tmp_path}/missing.sock"], connect_timeout=0.5)
     with pytest.raises(ConnectionError):
