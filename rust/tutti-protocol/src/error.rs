@@ -1,16 +1,25 @@
 use std::fmt;
 
-/// ERR codes (`docs/reference/protocol.md` §4).
+/// ERR codes, as in the protocol reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum ErrorCode {
+    /// The channel is at capacity.
     ChannelFull = 1,
+    /// Invalid channel or group name.
     InvalidName = 2,
+    /// Too large.
     TooLarge = 3,
+    /// Not allowed.
     Unauthorized = 4,
+    /// Malformed or unexpected request.
     BadFrame = 5,
+    /// Disabled on this broker, e.g. FLUSH.
     NotSupported = 6,
+    /// Broker-side failure.
     Internal = 7,
+    /// A broker limit was reached.
     LimitExceeded = 8,
 }
 
@@ -72,13 +81,20 @@ impl TryFrom<u8> for ErrorCode {
     }
 }
 
+/// Why [`decode`](crate::decode) failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// Not a well-formed frame: wrong types, field count, truncation or trailing bytes.
     Malformed(&'static str),
     /// A well-formed array with an opcode we don't know. `req_id` is set when the
     /// second element is a u32, so the receiver can reply ERR instead of GOODBYE.
-    UnknownOpcode { opcode: u64, req_id: Option<u32> },
+    UnknownOpcode {
+        /// The opcode.
+        opcode: u64,
+        /// The request id, if any.
+        req_id: Option<u32>,
+    },
 }
 
 impl fmt::Display for DecodeError {

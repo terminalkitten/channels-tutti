@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limit_exceeded`, ...) instead of the Rust variant name.
 - `tutti-protocol`: `ErrorCode` has `as_str`, `Display`, `TryFrom<u8>` and `From<ErrorCode>
   for u8`; `ErrorCode::from_u8` is removed.
+- `tutti-protocol`: `FrameCodec` (with `CodecError`) replaces the `tokio_util`
+  `LengthDelimitedCodec` returned by `codec()`, and `is_too_large` is gone: match
+  `CodecError::TooLarge`. `Frame`, `ErrorCode` and `DecodeError` are `#[non_exhaustive]`.
+  `expiry_deadline` is hidden from the docs, as it isn't part of the protocol.
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 

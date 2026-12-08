@@ -11,10 +11,10 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio_util::codec::Framed;
 use tutti_broker::config::Config;
 use tutti_broker::Server;
-use tutti_protocol::{codec, decode, encode, ErrorCode, Frame, PROTOCOL_VERSION};
+use tutti_protocol::{decode, encode, ErrorCode, Frame, FrameCodec, PROTOCOL_VERSION};
 
 const WAIT: Duration = Duration::from_secs(2);
 const MIN: u32 = 60_000;
@@ -64,13 +64,13 @@ impl Broker {
     }
 }
 
-struct Client(Framed<UnixStream, LengthDelimitedCodec>);
+struct Client(Framed<UnixStream, FrameCodec>);
 
 impl Client {
     /// Connected and past CHALLENGE, before HELLO.
     async fn raw(path: &PathBuf) -> Self {
         let stream = UnixStream::connect(path).await.unwrap();
-        let mut c = Self(Framed::new(stream, codec(16 * 1024 * 1024)));
+        let mut c = Self(Framed::new(stream, FrameCodec::new(16 * 1024 * 1024)));
         let Frame::Challenge { version, .. } = c.recv().await else {
             panic!("no CHALLENGE")
         };
@@ -704,7 +704,10 @@ async fn frames_before_hello_are_small() {
 async fn connections_beyond_the_cap_are_closed() {
     let b = broker(&["--max-connections", "1"]).await;
     let c = b.client("p!").await;
-    let mut extra = Framed::new(UnixStream::connect(&b.path).await.unwrap(), codec(1 << 20));
+    let mut extra = Framed::new(
+        UnixStream::connect(&b.path).await.unwrap(),
+        FrameCodec::new(1 << 20),
+    );
     let end = timeout(WAIT, extra.next()).await.expect("not closed");
     assert!(end.is_none() || end.unwrap().is_err());
     drop(c);
@@ -754,7 +757,10 @@ async fn tcp_listener_works() {
     let task = tokio::spawn(server.run(async {
         let _ = stopped.await;
     }));
-    let mut c = Framed::new(TcpStream::connect(addr).await.unwrap(), codec(1 << 20));
+    let mut c = Framed::new(
+        TcpStream::connect(addr).await.unwrap(),
+        FrameCodec::new(1 << 20),
+    );
     let body = c.next().await.unwrap().unwrap().freeze();
     assert!(matches!(decode(&body), Ok(Frame::Challenge { .. })));
     stop.send(()).unwrap();

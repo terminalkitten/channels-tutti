@@ -8,7 +8,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::UnixStream;
 use tokio_util::codec::Framed;
-use tutti_protocol::{codec, decode, encode, Frame, PROTOCOL_VERSION};
+use tutti_protocol::{decode, encode, Frame, FrameCodec, PROTOCOL_VERSION};
 
 const CHANNELS: &[&str] = &["q0", "q1", "q2", "q3"];
 const GROUPS: &[&str] = &["g0", "g1", "g2"];
@@ -55,7 +55,7 @@ async fn client(socket: &str, i: usize, clients: usize, deadline: Instant) -> Re
     let stream = UnixStream::connect(socket)
         .await
         .map_err(|e| e.to_string())?;
-    let (mut tx, mut rx) = Framed::new(stream, codec(1 << 20)).split();
+    let (mut tx, mut rx) = Framed::new(stream, FrameCodec::new(1 << 20)).split();
     let proc_key = format!("soak{i}!");
     rx.next()
         .await

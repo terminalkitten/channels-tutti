@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadHalf};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tutti_protocol::names::{
@@ -15,8 +15,8 @@ use tutti_protocol::names::{
     is_valid_wire_group as is_valid_group,
 };
 use tutti_protocol::{
-    codec, decode, encode, goodbye, is_too_large, peek_opcode, DecodeError, ErrorCode, Frame,
-    MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
+    decode, encode, goodbye, peek_opcode, CodecError, DecodeError, ErrorCode, Frame, FrameCodec,
+    LENGTH_PREFIX, MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
 };
 
 use crate::metrics;
@@ -39,10 +39,7 @@ pub struct ConnOpts {
     pub outbound_capacity: usize,
 }
 
-type Source<S> = FramedRead<ReadHalf<S>, LengthDelimitedCodec>;
-
-/// Length prefix of every frame, from [`codec`].
-const LEN_FIELD: usize = 4;
+type Source<S> = FramedRead<ReadHalf<S>, FrameCodec>;
 
 fn goodbye(reason: &str) -> Bytes {
     encode(&Frame::Goodbye {
@@ -83,9 +80,9 @@ async fn serve<S>(
     let (read, write) = tokio::io::split(stream);
     let mut source = FramedRead::new(
         read,
-        codec(opts.max_frame_length.min(HELLO_MAX_FRAME_LENGTH)),
+        FrameCodec::new(opts.max_frame_length.min(HELLO_MAX_FRAME_LENGTH) as usize),
     );
-    let mut sink = FramedWrite::new(write, codec(opts.max_frame_length));
+    let mut sink = FramedWrite::new(write, FrameCodec::new(opts.max_frame_length as usize));
 
     let mut nonce = [0u8; NONCE_LEN];
     if getrandom::fill(&mut nonce).is_err() {
@@ -108,7 +105,7 @@ async fn serve<S>(
     };
     let hello = match next {
         Ok(Some(Ok(body))) => decode(&body.freeze()),
-        Ok(Some(Err(e))) if is_too_large(&e) => {
+        Ok(Some(Err(CodecError::TooLarge))) => {
             metrics::inc(&state.metrics.handshake_failures);
             let _ = sink.send(goodbye(goodbye::TOO_LARGE)).await;
             return;
@@ -234,7 +231,7 @@ fn idle_timeout(opts: &ConnOpts) -> Duration {
 /// What the writer leaves: the sink if it's still whole, the frames it never wrote,
 /// and its queue.
 struct Written<W> {
-    sink: Option<FramedWrite<W, LengthDelimitedCodec>>,
+    sink: Option<FramedWrite<W, FrameCodec>>,
     unsent: Vec<Out>,
     rx: mpsc::Receiver<Out>,
 }
@@ -242,7 +239,7 @@ struct Written<W> {
 /// Writes the kept DELIVERs first, then the queue, until the queue closes, a write
 /// fails or takes longer than `write_timeout`, or `stop`.
 async fn write_loop<W: AsyncWrite + Unpin>(
-    mut sink: FramedWrite<W, LengthDelimitedCodec>,
+    mut sink: FramedWrite<W, FrameCodec>,
     mut rx: mpsc::Receiver<Out>,
     mut batch: Vec<Out>,
     state: Arc<State>,
@@ -304,7 +301,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 
 /// Writes and flushes `batch`, counting in `fed` the frames handed to the sink.
 async fn write_batch<W: AsyncWrite + Unpin>(
-    sink: &mut FramedWrite<W, LengthDelimitedCodec>,
+    sink: &mut FramedWrite<W, FrameCodec>,
     batch: &[Out],
     fed: &mut usize,
 ) -> bool {
@@ -320,15 +317,11 @@ async fn write_batch<W: AsyncWrite + Unpin>(
 /// After a failed or cut-off write, the index of the first frame of the unwritten
 /// tail: frames before it were at least partly handed to the stream, so they're never
 /// sent again (at most once).
-fn first_unwritten<W>(
-    sink: &FramedWrite<W, LengthDelimitedCodec>,
-    batch: &[Out],
-    fed: usize,
-) -> usize {
+fn first_unwritten<W>(sink: &FramedWrite<W, FrameCodec>, batch: &[Out], fed: usize) -> usize {
     let mut left = sink.write_buffer().len();
     let mut unwritten = fed;
     while let Some(out) = unwritten.checked_sub(1).map(|i| &batch[i]) {
-        let len = LEN_FIELD + out.frame.len();
+        let len = LENGTH_PREFIX + out.frame.len();
         if left < len {
             break;
         }
@@ -363,7 +356,9 @@ where
         let body = match next {
             Err(_) => return Some(goodbye::TIMEOUT),
             Ok(None) => return None,
-            Ok(Some(Err(e))) => return is_too_large(&e).then_some(goodbye::TOO_LARGE),
+            Ok(Some(Err(e))) => {
+                return matches!(e, CodecError::TooLarge).then_some(goodbye::TOO_LARGE)
+            }
             Ok(Some(Ok(body))) => body.freeze(),
         };
         let reply = match decode(&body) {
@@ -544,7 +539,7 @@ mod tests {
         }
     }
 
-    type Peer = tokio_util::codec::Framed<tokio::io::DuplexStream, LengthDelimitedCodec>;
+    type Peer = tokio_util::codec::Framed<tokio::io::DuplexStream, FrameCodec>;
 
     fn opts(heartbeat_ms: u32, outbound_capacity: usize) -> Arc<ConnOpts> {
         Arc::new(ConnOpts {
@@ -564,7 +559,7 @@ mod tests {
     ) -> (Peer, tokio::task::JoinHandle<()>) {
         let (ours, theirs) = tokio::io::duplex(buffer);
         let task = tokio::spawn(run(theirs, None, state.clone(), opts, shutdown.clone()));
-        let mut peer = Peer::new(ours, codec(1 << 20));
+        let mut peer = Peer::new(ours, FrameCodec::new(1 << 20));
         async fn next(p: &mut Peer) -> Frame {
             decode(&p.next().await.unwrap().unwrap().freeze()).unwrap()
         }
@@ -682,10 +677,7 @@ mod tests {
             .collect()
     }
 
-    async fn write(
-        sink: &mut FramedWrite<Breaks, LengthDelimitedCodec>,
-        batch: &[Out],
-    ) -> Result<(), usize> {
+    async fn write(sink: &mut FramedWrite<Breaks, FrameCodec>, batch: &[Out]) -> Result<(), usize> {
         let mut fed = 0;
         if write_batch(sink, batch, &mut fed).await {
             return Ok(());
@@ -702,7 +694,7 @@ mod tests {
                 room: 30,
                 got: vec![],
             },
-            codec(1024),
+            FrameCodec::new(1024),
         );
         assert_eq!(write(&mut sink, &batch).await, Err(3));
         assert_eq!(sink.get_ref().got.len(), 30);
@@ -713,7 +705,7 @@ mod tests {
                 room: 14,
                 got: vec![],
             },
-            codec(1024),
+            FrameCodec::new(1024),
         );
         sink.set_backpressure_boundary(28);
         assert_eq!(write(&mut sink, &batch).await, Err(1));
@@ -723,7 +715,7 @@ mod tests {
                 room: 70,
                 got: vec![],
             },
-            codec(1024),
+            FrameCodec::new(1024),
         );
         assert_eq!(write(&mut sink, &batch).await, Ok(()));
     }

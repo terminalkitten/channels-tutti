@@ -20,10 +20,9 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{crypto, ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 use tokio_util::codec::Framed;
-use tokio_util::codec::LengthDelimitedCodec;
 use tutti_broker::config::Config;
 use tutti_broker::Server;
-use tutti_protocol::{codec, decode, encode, Frame, PROTOCOL_VERSION};
+use tutti_protocol::{decode, encode, Frame, FrameCodec, PROTOCOL_VERSION};
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -109,7 +108,7 @@ async fn broker() -> Broker {
     }
 }
 
-type Client = Framed<TlsStream<TcpStream>, LengthDelimitedCodec>;
+type Client = Framed<TlsStream<TcpStream>, FrameCodec>;
 
 impl Broker {
     /// Connects as a client certificate for `cn` from `ca` and says HELLO with
@@ -133,7 +132,7 @@ impl Broker {
             .connect(ServerName::try_from("localhost").unwrap(), tcp)
             .await
             .unwrap();
-        let mut c = Framed::new(tls, codec(1 << 20));
+        let mut c = Framed::new(tls, FrameCodec::new(1 << 20));
         assert!(matches!(next(&mut c).await, Frame::Challenge { .. }));
         let hello = Frame::Hello {
             version: PROTOCOL_VERSION,

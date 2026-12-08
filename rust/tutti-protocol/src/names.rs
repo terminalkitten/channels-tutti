@@ -54,6 +54,8 @@ pub fn is_valid_wire_channel(name: &str) -> bool {
     name.len() <= MAX_WIRE_NAME_LENGTH && channel_chars(name)
 }
 
+/// A process key: `token!`, the token up to [`MAX_PROC_KEY_PREFIX`] name characters
+/// without dots.
 pub fn is_valid_proc_key(key: &str) -> bool {
     key.strip_suffix('!').is_some_and(|token| {
         token.len() <= MAX_PROC_KEY_PREFIX && is_name(token) && !token.contains('.')

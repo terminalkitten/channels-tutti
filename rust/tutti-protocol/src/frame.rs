@@ -5,25 +5,44 @@ use rmp::{decode as rd, encode as wr};
 
 use crate::{DecodeError, ErrorCode, NONCE_LEN};
 
+/// Opcodes, the first element of every frame.
 pub mod op {
+    /// Client: open a session.
     pub const HELLO: u8 = 0x01;
+    /// Client: send to a channel.
     pub const SEND: u8 = 0x02;
+    /// Client: receive from a normal channel.
     pub const RECV: u8 = 0x03;
+    /// Client: cancel a waiting RECV.
     pub const RECV_CANCEL: u8 = 0x04;
+    /// Client: add a channel to a group.
     pub const GROUP_ADD: u8 = 0x05;
+    /// Client: remove a channel from a group.
     pub const GROUP_DISCARD: u8 = 0x06;
+    /// Client: send to every channel in a group.
     pub const GROUP_SEND: u8 = 0x07;
+    /// Client: drop all state.
     pub const FLUSH: u8 = 0x08;
+    /// Client: heartbeat.
     pub const PING: u8 = 0x09;
+    /// Broker: first frame on a connection.
     pub const CHALLENGE: u8 = 0x80;
+    /// Broker: HELLO accepted.
     pub const WELCOME: u8 = 0x81;
+    /// Broker: request done.
     pub const OK: u8 = 0x82;
+    /// Broker: request failed.
     pub const ERR: u8 = 0x83;
+    /// Broker: messages for local (specific) channels.
     pub const DELIVER: u8 = 0x84;
+    /// Broker: a message for a RECV.
     pub const RECV_RESULT: u8 = 0x85;
+    /// Broker: heartbeat reply.
     pub const PONG: u8 = 0x86;
+    /// Broker: closing the connection.
     pub const GOODBYE: u8 = 0x87;
 
+    /// The opcode's lowercase name, or `unknown`.
     pub fn name(op: u8) -> &'static str {
         match op {
             HELLO => "hello",
@@ -48,82 +67,139 @@ pub mod op {
     }
 }
 
+/// A frame, as in the protocol reference. Client frames come first, then broker frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Frame {
+    /// Opens a session for a process.
     Hello {
+        /// Protocol version the client speaks.
         version: u16,
+        /// The process key, `token!`.
         proc_key: String,
+        /// Credentials; must be empty.
         auth: Bytes,
     },
+    /// Sends a message to a channel.
     Send {
+        /// Request id, echoed in the reply.
         req_id: u32,
+        /// Channel name.
         channel: String,
+        /// Message lifetime, in milliseconds.
         ttl_ms: u32,
+        /// The message.
         payload: Bytes,
     },
+    /// Receives one message from a normal channel, waiting for one if needed.
     Recv {
+        /// Request id, echoed in the reply.
         req_id: u32,
+        /// Channel name.
         channel: String,
     },
+    /// Cancels a waiting RECV.
     RecvCancel {
+        /// The RECV's request id.
         req_id: u32,
     },
+    /// Adds a channel to a group.
     GroupAdd {
+        /// Request id, echoed in the reply.
         req_id: u32,
+        /// Group name.
         group: String,
+        /// Channel name.
         channel: String,
     },
+    /// Removes a channel from a group.
     GroupDiscard {
+        /// Request id, echoed in the reply.
         req_id: u32,
+        /// Group name.
         group: String,
+        /// Channel name.
         channel: String,
     },
+    /// Sends a message to every channel in a group.
     GroupSend {
+        /// Request id, echoed in the reply.
         req_id: u32,
+        /// Group name.
         group: String,
+        /// Message lifetime, in milliseconds.
         ttl_ms: u32,
+        /// The message.
         payload: Bytes,
     },
+    /// Clears all queues, groups and waiters.
     Flush {
+        /// Request id, echoed in the reply.
         req_id: u32,
     },
+    /// Heartbeat.
     Ping {
+        /// Echoed in PONG.
         nonce: u64,
     },
+    /// The broker's first frame.
     Challenge {
+        /// Protocol version the broker speaks.
         version: u16,
+        /// Random bytes for authentication.
         nonce: [u8; NONCE_LEN],
     },
+    /// HELLO accepted.
     Welcome {
+        /// Random per broker run: a new one means the broker restarted.
         server_id: String,
+        /// Longest frame body either side may send.
         max_frame_length: u32,
+        /// Heartbeat interval, in milliseconds.
         heartbeat_ms: u32,
     },
+    /// Request done.
     Ok {
+        /// The request's id.
         req_id: u32,
     },
+    /// Request failed.
     Err {
+        /// The request's id.
         req_id: u32,
+        /// What went wrong.
         code: ErrorCode,
+        /// Human-readable detail.
         message: String,
     },
+    /// A message for local (specific) channels of this process.
     Deliver {
+        /// The local ids, the part after `!`.
         local_ids: Vec<String>,
+        /// The message.
         payload: Bytes,
     },
+    /// A message for a RECV.
     RecvResult {
+        /// The RECV's request id.
         req_id: u32,
+        /// The message.
         payload: Bytes,
     },
+    /// Heartbeat reply.
     Pong {
+        /// The PING's nonce.
         nonce: u64,
     },
+    /// The broker is closing the connection.
     Goodbye {
+        /// Why, one of [`goodbye`](crate::goodbye).
         reason: String,
     },
 }
 
 impl Frame {
+    /// The frame's opcode, from [`op`].
     pub fn opcode(&self) -> u8 {
         match self {
             Self::Hello { .. } => op::HELLO,
