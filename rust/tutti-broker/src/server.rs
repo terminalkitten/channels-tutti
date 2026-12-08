@@ -31,6 +31,7 @@ pub struct Server {
     state: Arc<State>,
     opts: Arc<ConnOpts>,
     listeners: Vec<Listener>,
+    metrics: Option<TcpListener>,
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -65,6 +66,14 @@ impl Server {
             }
             listeners.push(listener);
         }
+        let metrics = match &config.metrics_listen {
+            Some(addr) => {
+                let listener = TcpListener::bind(addr).await?;
+                tracing::info!(addr = %listener.local_addr()?, "metrics on http");
+                Some(listener)
+            }
+            None => None,
+        };
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(io::Error::other)?;
         let server_id = id.iter().map(|b| format!("{b:02x}")).collect();
@@ -87,7 +96,13 @@ impl Server {
                 outbound_capacity: config.outbound_capacity,
             }),
             listeners,
+            metrics,
         })
+    }
+
+    /// The metrics listener's address, if `--metrics-listen` is set.
+    pub fn metrics_addr(&self) -> Option<SocketAddr> {
+        self.metrics.as_ref().and_then(|l| l.local_addr().ok())
     }
 
     /// Bound TCP addresses (useful with port 0).
@@ -144,9 +159,11 @@ impl Server {
                                                 conn::run(stream, state, opts, token).await;
                                             }
                                             Ok(Err(e)) => {
+                                                crate::metrics::inc(&state.metrics.handshake_failures);
                                                 tracing::info!(%peer, error = %e, "TLS handshake failed");
                                             }
                                             Err(_) => {
+                                                crate::metrics::inc(&state.metrics.handshake_failures);
                                                 tracing::info!(%peer, "TLS handshake timed out");
                                             }
                                         }
@@ -183,6 +200,13 @@ impl Server {
             }
         }
 
+        if let Some(listener) = self.metrics {
+            tracker.spawn(crate::metrics::serve(
+                listener,
+                self.state.clone(),
+                token.clone(),
+            ));
+        }
         let (state, token2) = (self.state.clone(), token.clone());
         tracker.spawn(async move {
             let mut tick = tokio::time::interval(SWEEP_EVERY);

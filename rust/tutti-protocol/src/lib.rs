@@ -23,7 +23,7 @@ mod tests {
 
 pub use codec::{codec, is_too_large};
 pub use error::{DecodeError, ErrorCode};
-pub use frame::{decode, encode, Frame};
+pub use frame::{decode, encode, op, peek_opcode, Frame};
 
 /// Current wire protocol version.
 pub const PROTOCOL_VERSION: u16 = 1;

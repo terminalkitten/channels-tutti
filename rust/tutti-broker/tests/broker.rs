@@ -705,6 +705,45 @@ async fn tcp_listener_works() {
     task.await.unwrap();
 }
 
+#[tokio::test]
+async fn metrics_endpoint() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let args = [
+        "tutti-broker",
+        "--listen",
+        "tcp://127.0.0.1:0",
+        "--metrics-listen",
+        "127.0.0.1:0",
+    ];
+    let server = Server::bind(&Config::try_parse_from(args).unwrap())
+        .await
+        .unwrap();
+    let metrics = server.metrics_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    let mut http = TcpStream::connect(metrics).await.unwrap();
+    http.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    http.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    for line in [
+        "# TYPE tutti_connections gauge",
+        "tutti_connections 0",
+        "tutti_queued_bytes 0",
+        "tutti_dropped_total{reason=\"capacity\"} 0",
+        "tutti_handshake_failures_total 0",
+    ] {
+        assert!(response.contains(line), "{line} missing from:\n{response}");
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_socket_mode_stale_socket_and_cleanup() {

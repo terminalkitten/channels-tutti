@@ -173,24 +173,26 @@ impl Channel {
     }
 
     /// Pops the first live message, dropping expired ones; returns the bytes freed too.
-    fn pop_live(&mut self, now: Instant) -> (Option<Bytes>, usize) {
+    fn pop_live(&mut self, now: Instant, expired: &AtomicU64) -> (Option<Bytes>, usize) {
         let mut freed = 0;
         while let Some((expires, payload)) = self.items.pop_front() {
             freed += payload.len();
             if expires > now {
                 return (Some(payload), freed);
             }
+            crate::metrics::inc(expired);
         }
         (None, freed)
     }
 
     /// Drops expired messages; returns the bytes freed.
-    fn drop_expired(&mut self, now: Instant) -> usize {
+    fn drop_expired(&mut self, now: Instant, expired: &AtomicU64) -> usize {
         let mut freed = 0;
         self.items.retain(|(expires, payload)| {
             let keep = *expires > now;
             if !keep {
                 freed += payload.len();
+                crate::metrics::inc(expired);
             }
             keep
         });
@@ -215,7 +217,7 @@ pub struct State {
     grace: DashMap<String, Grace>,
     /// Payload bytes in `channels` and `grace`, against `max_queued_bytes`.
     queued_bytes: AtomicUsize,
-    pub dropped_slow_consumer: AtomicU64,
+    pub metrics: crate::metrics::Metrics,
 }
 
 impl State {
@@ -228,7 +230,7 @@ impl State {
             groups: DashMap::new(),
             grace: DashMap::new(),
             queued_bytes: AtomicUsize::new(0),
-            dropped_slow_consumer: AtomicU64::new(0),
+            metrics: crate::metrics::Metrics::default(),
         }
     }
 
@@ -323,14 +325,17 @@ impl State {
             }
             // ponytail: a waiter whose outbound queue is full loses its RECV (it hangs until
             // cancelled); close slow consumers instead if this shows up in practice.
-            self.dropped_slow_consumer.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .dropped_slow_consumer
+                .fetch_add(1, Ordering::Relaxed);
         }
         let capacity = self.limits.capacity(channel);
         if ch.items.len() >= capacity {
             // Expired items still count until removed; drop them before refusing.
-            let freed = ch.drop_expired(now);
+            let freed = ch.drop_expired(now, &self.metrics.dropped_expired);
             self.release(freed);
             if ch.items.len() >= capacity {
+                crate::metrics::inc(&self.metrics.dropped_capacity);
                 return Err(ErrorCode::ChannelFull);
             }
         }
@@ -349,7 +354,7 @@ impl State {
     /// RECV on a normal channel: a message now, or `None` after registering a waiter.
     pub fn recv(&self, conn: &Arc<Conn>, req_id: u32, channel: &str) -> Option<Bytes> {
         let mut ch = self.channels.entry(channel.to_owned()).or_default();
-        let (payload, freed) = ch.pop_live(Instant::now());
+        let (payload, freed) = ch.pop_live(Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
         if payload.is_some() {
             return payload;
@@ -480,7 +485,10 @@ impl State {
         // ponytail: encodes (copies) the payload once per process; write header and
         // payload as separate Bytes if profiling shows it (Phase 6).
         if !conn.push(|| encode(&Frame::Deliver { local_ids, payload })) {
-            let n = self.dropped_slow_consumer.fetch_add(1, Ordering::Relaxed);
+            let n = self
+                .metrics
+                .dropped_slow_consumer
+                .fetch_add(1, Ordering::Relaxed);
             if n.is_power_of_two() {
                 tracing::warn!(
                     proc_key,
@@ -529,7 +537,7 @@ impl State {
 
     fn sweep_at(&self, now: Instant) {
         self.channels.retain(|_, ch| {
-            self.release(ch.drop_expired(now));
+            self.release(ch.drop_expired(now, &self.metrics.dropped_expired));
             !ch.is_idle()
         });
         self.groups.retain(|_, members| {
@@ -557,6 +565,15 @@ impl State {
 
     fn release(&self, n: usize) {
         self.queued_bytes.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    /// Normal channels, groups and queued payload bytes, for the metrics.
+    pub fn sizes_for_metrics(&self) -> (usize, usize, usize) {
+        (
+            self.channels.len(),
+            self.groups.len(),
+            self.queued_bytes.load(Ordering::Relaxed),
+        )
     }
 
     #[cfg(test)]

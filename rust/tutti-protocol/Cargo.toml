@@ -13,7 +13,12 @@ rmp.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "frames"
+harness = false
 
 [lints]
 workspace = true

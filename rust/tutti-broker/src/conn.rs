@@ -1,5 +1,6 @@
 //! One client connection: handshake, then a reader (this task) and a writer task.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,15 +12,17 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 use tutti_protocol::names::{
     is_valid_proc_key, is_valid_wire_channel as is_valid_channel,
     is_valid_wire_group as is_valid_group,
 };
 use tutti_protocol::{
-    codec, decode, encode, goodbye, is_too_large, DecodeError, ErrorCode, Frame,
+    codec, decode, encode, goodbye, is_too_large, peek_opcode, DecodeError, ErrorCode, Frame,
     MIN_SUPPORTED_VERSION, NONCE_LEN, PROTOCOL_VERSION,
 };
 
+use crate::metrics;
 use crate::state::{Conn, State};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -42,7 +45,21 @@ fn goodbye(reason: &str) -> Bytes {
     })
 }
 
+/// Runs one connection, in a `conn` span that gets its `conn_id` and `proc_key` once
+/// the handshake succeeds.
 pub async fn run<S>(stream: S, state: Arc<State>, opts: Arc<ConnOpts>, shutdown: CancellationToken)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let span = tracing::debug_span!(
+        "conn",
+        conn_id = tracing::field::Empty,
+        proc_key = tracing::field::Empty
+    );
+    serve(stream, state, opts, shutdown).instrument(span).await;
+}
+
+async fn serve<S>(stream: S, state: Arc<State>, opts: Arc<ConnOpts>, shutdown: CancellationToken)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -64,10 +81,12 @@ where
     let hello = match timeout(HELLO_TIMEOUT, source.next()).await {
         Ok(Some(Ok(body))) => decode(&body.freeze()),
         Ok(Some(Err(e))) if is_too_large(&e) => {
+            metrics::inc(&state.metrics.handshake_failures);
             let _ = sink.send(goodbye(goodbye::TOO_LARGE)).await;
             return;
         }
         Err(_) => {
+            metrics::inc(&state.metrics.handshake_failures);
             let _ = sink.send(goodbye(goodbye::TIMEOUT)).await;
             return;
         }
@@ -94,6 +113,7 @@ where
         _ => (String::new(), Some(goodbye::BAD_FRAME)),
     };
     if let Some(reason) = rejection {
+        metrics::inc(&state.metrics.handshake_failures);
         tracing::debug!(reason, "handshake rejected");
         let _ = sink.send(goodbye(reason)).await;
         return;
@@ -112,15 +132,27 @@ where
         state.on_disconnect(&conn);
         return;
     }
-    tracing::debug!(proc_key = conn.proc_key, conn_id = conn.id, "connected");
+    let span = tracing::Span::current();
+    span.record("conn_id", conn.id);
+    span.record("proc_key", conn.proc_key.as_str());
+    tracing::debug!("connected");
+    state.metrics.connections.fetch_add(1, Ordering::Relaxed);
 
+    let counting = state.clone();
+    let count = move |frame: &Bytes| {
+        if let Some(op) = peek_opcode(frame) {
+            metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
+        }
+    };
     let mut writer = tokio::spawn(async move {
         let mut rx = rx;
         while let Some(first) = rx.recv().await {
+            count(&first);
             if sink.feed(first).await.is_err() {
                 return;
             }
             while let Ok(more) = rx.try_recv() {
+                count(&more);
                 if sink.feed(more).await.is_err() {
                     return;
                 }
@@ -137,12 +169,8 @@ where
         conn.push(|| goodbye(reason));
     }
     state.on_disconnect(&conn);
-    tracing::debug!(
-        proc_key = conn.proc_key,
-        conn_id = conn.id,
-        ?reason,
-        "disconnected"
-    );
+    state.metrics.connections.fetch_sub(1, Ordering::Relaxed);
+    tracing::debug!(?reason, "disconnected");
     // The writer ends once every sender is gone: this one, and any held by in-flight sends.
     drop(conn);
     if timeout(DRAIN_TIMEOUT, &mut writer).await.is_err() {
@@ -174,10 +202,13 @@ where
             Ok(Some(Ok(body))) => body.freeze(),
         };
         let reply = match decode(&body) {
-            Ok(frame) => match dispatch(frame, state, conn) {
-                Ok(reply) => reply,
-                Err(()) => return Some(goodbye::BAD_FRAME),
-            },
+            Ok(frame) => {
+                metrics::inc(&state.metrics.frames_in[usize::from(frame.opcode())]);
+                match dispatch(frame, state, conn) {
+                    Ok(reply) => reply,
+                    Err(()) => return Some(goodbye::BAD_FRAME),
+                }
+            }
             Err(DecodeError::UnknownOpcode {
                 opcode,
                 req_id: Some(req_id),
@@ -187,7 +218,7 @@ where
                 message: format!("unknown opcode {opcode:#04x}"),
             }),
             Err(e) => {
-                tracing::debug!(proc_key = conn.proc_key, error = %e, "bad frame");
+                tracing::debug!(error = %e, "bad frame");
                 return Some(goodbye::BAD_FRAME);
             }
         };

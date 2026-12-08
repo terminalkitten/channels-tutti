@@ -23,6 +23,30 @@ pub mod op {
     pub const RECV_RESULT: u8 = 0x85;
     pub const PONG: u8 = 0x86;
     pub const GOODBYE: u8 = 0x87;
+
+    /// The frame's name, as in PROTOCOL.md, lowercased (for metrics and logs).
+    pub fn name(op: u8) -> &'static str {
+        match op {
+            HELLO => "hello",
+            SEND => "send",
+            RECV => "recv",
+            RECV_CANCEL => "recv_cancel",
+            GROUP_ADD => "group_add",
+            GROUP_DISCARD => "group_discard",
+            GROUP_SEND => "group_send",
+            FLUSH => "flush",
+            PING => "ping",
+            CHALLENGE => "challenge",
+            WELCOME => "welcome",
+            OK => "ok",
+            ERR => "err",
+            DELIVER => "deliver",
+            RECV_RESULT => "recv_result",
+            PONG => "pong",
+            GOODBYE => "goodbye",
+            _ => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +335,15 @@ impl<'a> R<'a> {
     }
 }
 
+/// The opcode of an encoded frame body, without decoding the rest.
+pub fn peek_opcode(body: &[u8]) -> Option<u8> {
+    match body {
+        [0x91..=0x9f, 0xcc, op, ..] => Some(*op),
+        [0x91..=0x9f, op @ 0x00..=0x7f, ..] => Some(*op),
+        _ => None,
+    }
+}
+
 /// Decodes a frame body (without the length prefix).
 pub fn decode(body: &Bytes) -> Result<Frame, DecodeError> {
     let mut r = R { body, rest: body };
@@ -469,6 +502,19 @@ mod tests {
     fn roundtrip(frame: Frame) {
         let body = encode(&frame);
         assert_eq!(decode(&body), Ok(frame));
+    }
+
+    #[test]
+    fn peek_opcode_matches_every_frame() {
+        let frames = [
+            Frame::Ping { nonce: 1 },
+            Frame::Ok { req_id: 7 },
+            Frame::Goodbye { reason: "x".into() },
+        ];
+        for frame in frames {
+            assert_eq!(peek_opcode(&encode(&frame)), Some(frame.opcode()));
+        }
+        assert_eq!(peek_opcode(b""), None);
     }
 
     #[test]

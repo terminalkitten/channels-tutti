@@ -65,6 +65,14 @@ pub struct Config {
     #[arg(long, env = "TUTTI_MAX_QUEUED_BYTES", default_value_t = 512 << 20)]
     pub max_queued_bytes: usize,
 
+    /// Serve Prometheus metrics over HTTP on this address, e.g. 127.0.0.1:9100.
+    #[arg(long, env = "TUTTI_METRICS_LISTEN")]
+    pub metrics_listen: Option<String>,
+
+    /// Log format: `text` or `json`.
+    #[arg(long, env = "TUTTI_LOG_FORMAT", default_value = "text", value_parser = ["text", "json"])]
+    pub log_format: String,
+
     /// TLS certificate chain (PEM) for TCP listeners. Needs `--tls-key`.
     #[arg(long, env = "TUTTI_TLS_CERT", requires = "tls_key")]
     pub tls_cert: Option<std::path::PathBuf>,
