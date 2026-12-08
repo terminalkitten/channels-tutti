@@ -83,16 +83,14 @@ struct Landing {
 
 impl Landing {
     fn land(&mut self, py: Python<'_>) -> PyResult<()> {
+        let future = self.future.bind(py);
+        // Cancelled (or `done()` raised): keep the result, so dropping puts it back.
+        if future.call_method0(intern!(py, "done"))?.is_truthy()? {
+            return Ok(());
+        }
         let Some(result) = self.result.take() else {
             return Ok(());
         };
-        let future = self.future.bind(py);
-        if future.call_method0(intern!(py, "done"))?.is_truthy()? {
-            if let Ok(payload) = result {
-                self.core.put_back(&self.channel, payload);
-            }
-            return Ok(());
-        }
         match result.map_err(to_py).and_then(|p| convert::decode(py, &p)) {
             Ok(message) => future.call_method1(intern!(py, "set_result"), (message,))?,
             Err(e) => future.call_method1(intern!(py, "set_exception"), (e.into_value(py),))?,
