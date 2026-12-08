@@ -20,7 +20,7 @@ use tutti_protocol::{
 };
 
 use crate::metrics;
-use crate::state::{Conn, State};
+use crate::state::{Conn, Out, State};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a closing connection may take to write out its queue.
@@ -214,16 +214,16 @@ fn idle_timeout(opts: &ConnOpts) -> Duration {
 /// and its queue.
 struct Written<W> {
     sink: Option<FramedWrite<W, LengthDelimitedCodec>>,
-    unsent: Vec<Bytes>,
-    rx: mpsc::Receiver<Bytes>,
+    unsent: Vec<Out>,
+    rx: mpsc::Receiver<Out>,
 }
 
 /// Writes the kept DELIVERs first, then the queue, until the queue closes, a write
 /// fails or takes longer than `write_timeout`, or `stop`.
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut sink: FramedWrite<W, LengthDelimitedCodec>,
-    mut rx: mpsc::Receiver<Bytes>,
-    mut batch: Vec<Bytes>,
+    mut rx: mpsc::Receiver<Out>,
+    mut batch: Vec<Out>,
     state: Arc<State>,
     max_frame_length: usize,
     write_timeout: Duration,
@@ -231,8 +231,8 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 ) -> Written<W> {
     loop {
         // The codec refuses these; they'd fail the write and come back forever.
-        batch.retain(|frame| {
-            let fits = frame.len() <= max_frame_length;
+        batch.retain(|out| {
+            let fits = out.frame.len() <= max_frame_length;
             if !fits {
                 metrics::inc(&state.metrics.dropped_too_large);
             }
@@ -248,8 +248,8 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         } else {
             first_unwritten(&sink, &batch, fed)
         };
-        for frame in &batch[..sent] {
-            if let Some(op) = peek_opcode(frame) {
+        for out in &batch[..sent] {
+            if let Some(op) = peek_opcode(&out.frame) {
                 metrics::inc(&state.metrics.frames_out[usize::from(op)]);
             }
         }
@@ -284,11 +284,11 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 /// Writes and flushes `batch`, counting in `fed` the frames handed to the sink.
 async fn write_batch<W: AsyncWrite + Unpin>(
     sink: &mut FramedWrite<W, LengthDelimitedCodec>,
-    batch: &[Bytes],
+    batch: &[Out],
     fed: &mut usize,
 ) -> bool {
-    for frame in batch {
-        if sink.feed(frame.clone()).await.is_err() {
+    for out in batch {
+        if sink.feed(out.frame.clone()).await.is_err() {
             return false;
         }
         *fed += 1;
@@ -301,16 +301,17 @@ async fn write_batch<W: AsyncWrite + Unpin>(
 /// sent again (at most once).
 fn first_unwritten<W>(
     sink: &FramedWrite<W, LengthDelimitedCodec>,
-    batch: &[Bytes],
+    batch: &[Out],
     fed: usize,
 ) -> usize {
     let mut left = sink.write_buffer().len();
     let mut unwritten = fed;
-    while let Some(frame) = unwritten.checked_sub(1).map(|i| &batch[i]) {
-        if left < LEN_FIELD + frame.len() {
+    while let Some(out) = unwritten.checked_sub(1).map(|i| &batch[i]) {
+        let len = LEN_FIELD + out.frame.len();
+        if left < len {
             break;
         }
-        left -= LEN_FIELD + frame.len();
+        left -= len;
         unwritten -= 1;
     }
     tracing::debug!(
@@ -655,16 +656,18 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let (_conn, kept) = state.register("p!".into(), tx).unwrap();
         assert!(kept.len() > 90, "{}", kept.len());
-        assert_eq!(kept.last().unwrap().1, "99");
+        assert_eq!(kept.last().unwrap().2, "99");
     }
 
-    fn frames(n: usize) -> Vec<Bytes> {
-        (0..n).map(|i| Bytes::from(vec![i as u8; 10])).collect()
+    fn frames(n: usize) -> Vec<Out> {
+        (0..n)
+            .map(|i| Bytes::from(vec![i as u8; 10]).into())
+            .collect()
     }
 
     async fn write(
         sink: &mut FramedWrite<Breaks, LengthDelimitedCodec>,
-        batch: &[Bytes],
+        batch: &[Out],
     ) -> Result<(), usize> {
         let mut fed = 0;
         if write_batch(sink, batch, &mut fed).await {

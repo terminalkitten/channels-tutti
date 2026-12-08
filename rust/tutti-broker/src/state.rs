@@ -114,10 +114,27 @@ fn class_match(pattern: &[u8], c: u8) -> Option<usize> {
     (pattern[start..end].contains(&c) != negate).then_some(end + 1)
 }
 
+/// A frame on a connection's outbound queue. DELIVERs carry their expiry, so unsent
+/// ones keep it in the grace buffer.
+#[derive(Debug, Clone)]
+pub struct Out {
+    pub frame: Bytes,
+    pub expires: Option<Instant>,
+}
+
+impl From<Bytes> for Out {
+    fn from(frame: Bytes) -> Self {
+        Self {
+            frame,
+            expires: None,
+        }
+    }
+}
+
 pub struct Conn {
     pub id: u64,
     pub proc_key: String,
-    tx: mpsc::Sender<Bytes>,
+    tx: mpsc::Sender<Out>,
     recv_waits: Mutex<HashMap<u32, String>>,
     closed: CancellationToken,
 }
@@ -126,9 +143,16 @@ impl Conn {
     /// Queues a frame without waiting. False if the outbound queue is full or closed;
     /// `frame` only runs (encodes) once a slot is reserved, so drops cost no encoding.
     pub fn push(&self, frame: impl FnOnce() -> Bytes) -> bool {
+        self.push_expiring(frame, None)
+    }
+
+    fn push_expiring(&self, frame: impl FnOnce() -> Bytes, expires: Option<Instant>) -> bool {
         match self.tx.try_reserve() {
             Ok(permit) => {
-                permit.send(frame());
+                permit.send(Out {
+                    frame: frame(),
+                    expires,
+                });
                 true
             }
             Err(_) => false,
@@ -137,7 +161,7 @@ impl Conn {
 
     /// Queues an encoded frame, waiting for room. False if the writer is gone.
     pub async fn send(&self, frame: Bytes) -> bool {
-        self.tx.send(frame).await.is_ok()
+        self.tx.send(frame.into()).await.is_ok()
     }
 
     /// Asks the connection to close, e.g. when it lost a reply it can only get back by
@@ -255,8 +279,8 @@ mod procs {
     }
 }
 
-/// DELIVERs kept for a process, oldest first: `(local_ids, payload)`.
-pub type Kept = Vec<(Vec<String>, Bytes)>;
+/// DELIVERs kept for a process, oldest first: `(expires, local_ids, payload)`.
+pub type Kept = Vec<(Instant, Vec<String>, Bytes)>;
 
 struct Grace {
     until: Instant,
@@ -298,7 +322,7 @@ impl State {
     /// Registers a process. `None` if its key is already connected. Also returns the
     /// DELIVERs kept for it while it was away, oldest first: the connection writes them
     /// ahead of anything sent from now on.
-    pub fn register(&self, proc_key: String, tx: mpsc::Sender<Bytes>) -> Option<(Arc<Conn>, Kept)> {
+    pub fn register(&self, proc_key: String, tx: mpsc::Sender<Out>) -> Option<(Arc<Conn>, Kept)> {
         let (grace, procs) = self.procs.lock(&self.grace, proc_key);
         let Entry::Vacant(slot) = procs else {
             return None;
@@ -315,13 +339,14 @@ impl State {
             let now = Instant::now();
             let grace = grace.remove();
             self.release(grace.charged);
+            let total = grace.items.len();
             kept.extend(
                 grace
                     .items
                     .into_iter()
-                    .filter(|(expires, _, _)| *expires > now)
-                    .map(|(_, local_ids, payload)| (local_ids, payload)),
+                    .filter(|(expires, _, _)| *expires > now),
             );
+            self.drop_grace(total - kept.len());
         }
         slot.insert(conn.clone());
         Some((conn, kept))
@@ -545,14 +570,16 @@ impl State {
     }
 
     fn deliver(&self, proc_key: &str, local_ids: &[&str], ttl: Duration, payload: &Bytes) {
+        let expires = tutti_protocol::expiry_deadline(ttl);
         if let Some(conn) = self.procs.get(proc_key) {
-            return self.push_deliver(&conn, local_ids, payload);
+            return self.push_deliver(&conn, local_ids, payload, expires);
         }
         let Some(mut grace) = self.grace.get_mut(proc_key) else {
             if let Some(conn) = self.procs.get(proc_key) {
-                self.push_deliver(&conn, local_ids, payload);
+                self.push_deliver(&conn, local_ids, payload, expires);
             } else {
                 tracing::debug!(proc_key, "dropped DELIVER: process away, no grace buffer");
+                self.drop_grace(1);
             }
             return;
         };
@@ -560,6 +587,7 @@ impl State {
         let max = self.limits.grace_max_bytes;
         if grace.until <= now || payload.len() > max {
             tracing::debug!(proc_key, "dropped DELIVER: grace over or payload too big");
+            self.drop_grace(1);
             return;
         }
         while grace.bytes + payload.len() > max {
@@ -570,12 +598,14 @@ impl State {
             grace.bytes -= old.len();
             grace.charged -= freed;
             self.release(freed);
+            self.drop_grace(1);
         }
         let charge = cost(ids_len(local_ids), payload.len());
         if !self.reserve(charge) {
+            self.drop_grace(1);
             return;
         }
-        let expires = tutti_protocol::expiry_deadline(ttl).min(grace.until);
+        let expires = expires.min(grace.until);
         grace.bytes += payload.len();
         grace.charged += charge;
         let local_ids = local_ids.iter().map(|id| (*id).to_owned()).collect();
@@ -585,12 +615,16 @@ impl State {
     }
 
     /// DELIVERs a dead connection never wrote, oldest first: back into its grace buffer,
-    /// ahead of anything newer. Other frames (replies) die with the connection.
-    pub fn keep_unsent(&self, proc_key: &str, frames: &[Bytes]) {
+    /// ahead of anything newer, with their own expiry. Other frames (replies) die with
+    /// the connection.
+    pub fn keep_unsent(&self, proc_key: &str, frames: &[Out]) {
+        let now = Instant::now();
         let delivers: Vec<_> = frames
             .iter()
-            .filter_map(|f| match decode(f) {
-                Ok(Frame::Deliver { local_ids, payload }) => Some((local_ids, payload)),
+            .filter_map(|out| match decode(&out.frame) {
+                Ok(Frame::Deliver { local_ids, payload }) => {
+                    Some((out.expires.unwrap_or(now), local_ids, payload))
+                }
                 _ => None,
             })
             .collect();
@@ -603,22 +637,28 @@ impl State {
         if delivers.is_empty() {
             return;
         }
+        let total = delivers.len();
         let Entry::Occupied(mut grace) = self.grace.entry(proc_key.to_owned()) else {
             // No buffer (grace off, or the process already came back and took
             // it): hand them to the new connection, behind what it already got.
-            if let Some(conn) = self.procs.get(proc_key) {
-                for (local_ids, payload) in delivers {
-                    self.push_deliver(&conn, &local_ids, &payload);
+            match self.procs.get(proc_key) {
+                Some(conn) => {
+                    for (expires, local_ids, payload) in delivers {
+                        self.push_deliver(&conn, &local_ids, &payload, expires);
+                    }
                 }
+                None => self.drop_grace(total),
             }
             return;
         };
         let grace = grace.get_mut();
         let until = grace.until;
-        if until <= Instant::now() {
-            return;
-        }
-        for (local_ids, payload) in delivers.into_iter().rev() {
+        let mut kept = 0;
+        for (expires, local_ids, payload) in delivers.into_iter().rev() {
+            let expires = expires.min(until);
+            if expires <= now {
+                continue;
+            }
             // These are the oldest: at the byte cap, they're the ones to drop.
             let charge = cost(ids_len(&local_ids), payload.len());
             if grace.bytes + payload.len() > self.limits.grace_max_bytes || !self.reserve(charge) {
@@ -628,14 +668,28 @@ impl State {
             grace.charged += charge;
             grace
                 .items
-                .push_front((until, local_ids, Bytes::copy_from_slice(&payload)));
+                .push_front((expires, local_ids, Bytes::copy_from_slice(&payload)));
+            kept += 1;
         }
+        self.drop_grace(total - kept);
     }
 
-    fn push_deliver<S: AsRef<str>>(&self, conn: &Conn, local_ids: &[S], payload: &[u8]) {
+    fn drop_grace(&self, n: usize) {
+        self.metrics
+            .dropped_grace
+            .fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    fn push_deliver<S: AsRef<str>>(
+        &self,
+        conn: &Conn,
+        local_ids: &[S],
+        payload: &[u8],
+        expires: Instant,
+    ) {
         let proc_key = conn.proc_key.as_str();
         self.deliver_chunks(local_ids, payload.len(), |ids| {
-            if conn.push(|| encode_deliver(ids, payload)) {
+            if conn.push_expiring(|| encode_deliver(ids, payload), Some(expires)) {
                 return;
             }
             let n = self
@@ -653,11 +707,14 @@ impl State {
     }
 
     /// The DELIVERs for kept `(local_ids, payload)`, split to fit `max_frame_length`.
-    pub fn encode_kept(&self, kept: &Kept) -> Vec<Bytes> {
+    pub fn encode_kept(&self, kept: &Kept) -> Vec<Out> {
         let mut out = Vec::with_capacity(kept.len());
-        for (local_ids, payload) in kept {
+        for (expires, local_ids, payload) in kept {
             self.deliver_chunks(local_ids, payload.len(), |ids| {
-                out.push(encode_deliver(ids, payload));
+                out.push(Out {
+                    frame: encode_deliver(ids, payload),
+                    expires: Some(*expires),
+                });
             });
         }
         out
@@ -758,6 +815,7 @@ impl State {
             let keep = g.until > now;
             if !keep {
                 self.release(g.charged);
+                self.drop_grace(g.items.len());
             }
             keep
         });
@@ -807,11 +865,11 @@ mod tests {
         })
     }
 
-    fn conn(s: &State, key: &str) -> (Arc<Conn>, mpsc::Receiver<Bytes>) {
+    fn conn(s: &State, key: &str) -> (Arc<Conn>, mpsc::Receiver<Out>) {
         let (tx, rx) = mpsc::channel(8);
         let (c, kept) = s.register(key.into(), tx).unwrap();
-        for (local_ids, payload) in kept {
-            assert!(c.push(|| encode_deliver(&local_ids, &payload)));
+        for out in s.encode_kept(&kept) {
+            assert!(c.push(|| out.frame));
         }
         (c, rx)
     }
@@ -833,9 +891,9 @@ mod tests {
         assert!(s.recv(&c, 3, "q".into()).unwrap().is_none());
     }
 
-    fn delivered(rx: &mut mpsc::Receiver<Bytes>) -> Vec<(Vec<String>, Bytes)> {
+    fn delivered(rx: &mut mpsc::Receiver<Out>) -> Vec<(Vec<String>, Bytes)> {
         let mut out = vec![];
-        while let Ok(frame) = rx.try_recv() {
+        while let Ok(Out { frame, .. }) = rx.try_recv() {
             if let Ok(Frame::Deliver { local_ids, payload }) = decode(&frame) {
                 out.push((local_ids, payload));
             }
@@ -882,7 +940,7 @@ mod tests {
         s.send("x.p!a".into(), MIN, &Bytes::from_static(b"after"))
             .unwrap();
         let want: Vec<_> = (0..1000u32).map(|i| Bytes::from(i.to_string())).collect();
-        let got: Vec<_> = kept.into_iter().map(|(_, p)| p).collect();
+        let got: Vec<_> = kept.into_iter().map(|(_, _, p)| p).collect();
         assert_eq!(got, want);
         let after: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
         assert_eq!(after, ["after"]);
@@ -910,6 +968,23 @@ mod tests {
     }
 
     #[test]
+    fn unsent_delivers_keep_their_expiry() {
+        let s = state(10);
+        let (c, _rx) = conn(&s, "p!");
+        s.on_disconnect(&c);
+        let out = |payload: &[u8], expires| Out {
+            frame: encode_deliver(&["a"], payload),
+            expires: Some(expires),
+        };
+        let now = Instant::now();
+        s.keep_unsent("p!", &[out(b"old", now), out(b"new", now + MIN)]);
+        assert_eq!(s.metrics.dropped_grace.load(Ordering::Relaxed), 1);
+        let (_c, mut rx) = conn(&s, "p!");
+        let payloads: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(payloads, ["new"]);
+    }
+
+    #[test]
     fn grace_buffer_expires_and_is_bounded() {
         let mut s = state(10);
         s.limits.grace_max_bytes = 4;
@@ -922,11 +997,17 @@ mod tests {
         let (c, mut rx) = conn(&s, "p!");
         let payloads: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
         assert_eq!(payloads, ["34", "56"], "oldest dropped to fit");
+        let dropped = || s.metrics.dropped_grace.load(Ordering::Relaxed);
+        assert_eq!(dropped(), 2);
 
         s.on_disconnect(&c);
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"kept"))
+            .unwrap();
         s.sweep_at(Instant::now() + Duration::from_secs(6));
+        assert_eq!(dropped(), 3, "expired with its buffer");
         s.send("x.p!a".into(), MIN, &Bytes::from_static(b"late"))
             .unwrap();
+        assert_eq!(dropped(), 4, "no buffer");
         let (_c, mut rx) = conn(&s, "p!");
         assert!(
             delivered(&mut rx).is_empty(),
@@ -954,7 +1035,7 @@ mod tests {
         s.recv_cancel(&a, 1);
         s.send("q".into(), MIN, &Bytes::from_static(b"x")).unwrap();
         assert!(rx_a.try_recv().is_err());
-        let frame = decode(&rx_b.try_recv().unwrap()).unwrap();
+        let frame = decode(&rx_b.try_recv().unwrap().frame).unwrap();
         assert_eq!(
             frame,
             Frame::RecvResult {
@@ -977,7 +1058,7 @@ mod tests {
         }
         s.group_send("g", MIN, &Bytes::from_static(b"hi"));
         let mut got = vec![];
-        while let Ok(frame) = rx.try_recv() {
+        while let Ok(Out { frame, .. }) = rx.try_recv() {
             assert!(frame.len() <= 200, "{}", frame.len());
             let Ok(Frame::Deliver { local_ids, .. }) = decode(&frame) else {
                 panic!()
@@ -1005,7 +1086,7 @@ mod tests {
         s.send("q".into(), MIN, &Bytes::from_static(b"x")).unwrap();
         assert!(a.closed.is_cancelled(), "RECV 1 is lost: a must reconnect");
         assert!(matches!(
-            decode(&rx_b.try_recv().unwrap()),
+            decode(&rx_b.try_recv().unwrap().frame),
             Ok(Frame::RecvResult { req_id: 3, .. })
         ));
 

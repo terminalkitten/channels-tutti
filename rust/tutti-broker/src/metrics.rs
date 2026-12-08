@@ -21,6 +21,7 @@ pub struct Metrics {
     pub dropped_slow_consumer: AtomicU64,
     pub dropped_expired: AtomicU64,
     pub dropped_too_large: AtomicU64,
+    pub dropped_grace: AtomicU64,
 }
 
 impl Default for Metrics {
@@ -34,6 +35,7 @@ impl Default for Metrics {
             dropped_slow_consumer: AtomicU64::new(0),
             dropped_expired: AtomicU64::new(0),
             dropped_too_large: AtomicU64::new(0),
+            dropped_grace: AtomicU64::new(0),
         }
     }
 }
@@ -113,6 +115,7 @@ pub fn render(state: &State) -> String {
             ),
             ("{reason=\"expired\"}".into(), load(&m.dropped_expired)),
             ("{reason=\"too_large\"}".into(), load(&m.dropped_too_large)),
+            ("{reason=\"grace\"}".into(), load(&m.dropped_grace)),
         ],
     );
     metric(
