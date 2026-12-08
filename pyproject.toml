@@ -10,10 +10,33 @@ license = "BSD-3-Clause"
 dynamic = ["version"]
 requires-python = ">=3.11"
 dependencies = ["channels>=4.0", "Django>=4.2"]
+keywords = ["django", "channels", "channel-layer", "websockets", "asgi", "realtime", "rust"]
 classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Web Environment",
+  "Framework :: AsyncIO",
   "Framework :: Django",
+  "Framework :: Django :: 4.2",
+  "Framework :: Django :: 5.0",
+  "Framework :: Django :: 5.1",
+  "Framework :: Django :: 5.2",
+  "Framework :: Django :: 6.0",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Rust",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: System :: Networking",
+  "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
@@ -21,7 +44,12 @@ classifiers = [
 broker = ["channels-tutti-broker==0.1.0rc2"]
 
 [project.urls]
+Homepage = "https://terminalkitten.github.io/channels-tutti/"
+Documentation = "https://terminalkitten.github.io/channels-tutti/"
 Repository = "https://github.com/terminalkitten/channels-tutti"
+Issues = "https://github.com/terminalkitten/channels-tutti/issues"
+Changelog = "https://github.com/terminalkitten/channels-tutti/blob/main/CHANGELOG.md"
+Releases = "https://github.com/terminalkitten/channels-tutti/releases"
 
 [dependency-groups]
 dev = [

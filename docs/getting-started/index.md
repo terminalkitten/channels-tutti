@@ -5,35 +5,80 @@ description: Install the layer and the broker, and point CHANNEL_LAYERS at it.
 
 ## Install
 
-The layer and the broker, from PyPI. The broker wheel puts `tutti-broker` on `PATH`:
+tutti has two parts: the layer, a Python package for your Django app, and the broker, one
+binary that every app process connects to. The layer and the broker together, from PyPI:
 
 ::install[channels-tutti[broker]]
 
-Then start the broker:
+:::note
+Only release candidates are out yet, so add `--pre` to pip, or pin the version:
+`channels-tutti[broker]==0.1.0rc2`.
+:::
 
-```sh
-tutti-broker --listen unix:///run/tutti.sock
-```
+## Get the broker
 
-Or install only `channels-tutti` in the app, and run the broker another way:
+Or install only `channels-tutti` in the app, and get the broker another way:
 
 ::::tabs{sync="broker"}
-:::tab[Docker]
+:::tab[PyPI]
+A wheel with the binary, next to the app. It puts `tutti-broker` on `PATH`:
+
 ```sh
-docker run -p 7100:7100 ghcr.io/terminalkitten/tutti-broker   # listens on tcp://0.0.0.0:7100
+pip install channels-tutti-broker
+```
+:::
+:::tab[uv tool / pipx]
+The same wheel in its own environment, apart from the app:
+
+```sh
+uv tool install channels-tutti-broker
+# or
+pipx install channels-tutti-broker
 ```
 :::
 :::tab[Cargo]
+Builds from source; needs [Rust](https://rustup.rs/). A release candidate needs its version:
+
 ```sh
-cargo install tutti-broker
-tutti-broker --listen unix:///run/tutti.sock
+cargo install tutti-broker --version 0.1.0-rc.2
 ```
 :::
+:::tab[Docker]
+A small distroless image for linux/amd64 and linux/arm64. It listens on `tcp://0.0.0.0:7100`:
+
+```sh
+docker run --rm -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.2
+```
+
+Final releases are also tagged `latest` and `MAJOR.MINOR`. For a Unix socket shared with the
+app, see [Deploy](../guides/deploy.md#docker-compose).
+:::
 :::tab[Binary]
-Static binaries for Linux (musl) and macOS are attached to each
-[GitHub release](https://github.com/terminalkitten/channels-tutti/releases).
+Static builds for Linux (musl) and macOS are attached to each
+[GitHub release](https://github.com/terminalkitten/channels-tutti/releases), with SHA-256 sums:
+
+```sh
+version=0.1.0-rc.2
+target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin
+name=tutti-broker-$version-$target
+curl -LO https://github.com/terminalkitten/channels-tutti/releases/download/v$version/$name.tar.gz
+curl -LO https://github.com/terminalkitten/channels-tutti/releases/download/v$version/$name.tar.gz.sha256
+shasum -a 256 -c $name.tar.gz.sha256
+tar xzf $name.tar.gz
+sudo install $name/tutti-broker /usr/local/bin/
+```
 :::
 ::::
+
+Then start it, and see every option with `--help`:
+
+```sh
+tutti-broker --listen unix:///run/tutti.sock
+tutti-broker --help
+```
+
+Wheels are built for Linux (manylinux and musllinux, x86_64 and arm64), macOS (x86_64 and arm64)
+and Windows (x64). On Windows the broker listens on TCP only.
 
 ## Configure
 

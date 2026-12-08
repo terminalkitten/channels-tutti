@@ -1,5 +1,23 @@
 ![tutti: a fast Rust-powered channel layer for Django Channels](https://raw.githubusercontent.com/terminalkitten/channels-tutti/main/.github/banner.png)
 
+<p align="center">
+  <a href="https://terminalkitten.github.io/channels-tutti/">Documentation</a> ·
+  <a href="https://terminalkitten.github.io/channels-tutti/getting-started/">Getting started</a> ·
+  <a href="https://pypi.org/project/channels-tutti/">PyPI</a> ·
+  <a href="https://crates.io/crates/tutti-broker">crates.io</a> ·
+  <a href="https://github.com/terminalkitten/channels-tutti/pkgs/container/tutti-broker">Docker image</a> ·
+  <a href="https://github.com/terminalkitten/channels-tutti/releases">Releases</a> ·
+  <a href="https://github.com/terminalkitten/channels-tutti/blob/main/CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/channels-tutti/"><img alt="PyPI" src="https://img.shields.io/pypi/v/channels-tutti?include_prereleases"></a>
+  <a href="https://crates.io/crates/tutti-broker"><img alt="crates.io" src="https://img.shields.io/crates/v/tutti-broker"></a>
+  <a href="https://pypi.org/project/channels-tutti/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/channels-tutti"></a>
+  <a href="https://github.com/terminalkitten/channels-tutti/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/terminalkitten/channels-tutti/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/terminalkitten/channels-tutti/blob/main/LICENSE"><img alt="License: BSD-3-Clause" src="https://img.shields.io/badge/license-BSD--3--Clause-blue"></a>
+</p>
+
 # tutti
 
 **tutti: a fast Rust-powered channel layer for Django Channels.**
@@ -14,22 +32,39 @@ Documentation: <https://terminalkitten.github.io/channels-tutti/>
 
 ## Install
 
-The layer and the broker, from PyPI (the broker wheel puts `tutti-broker` on `PATH`):
+tutti has two parts: the layer, a Python package for your Django app, and the broker, one
+binary that every app process connects to.
+
+The layer and the broker together, from PyPI:
 
 ```sh
 pip install "channels-tutti[broker]"
-tutti-broker --listen unix:///run/tutti.sock
 ```
 
-Or install only `channels-tutti` in the app, and run the broker another way:
+Only release candidates are out yet, so add `--pre` to pip, or pin the version:
+`pip install "channels-tutti[broker]==0.1.0rc2"`.
+
+### Get the broker
+
+Install only `channels-tutti` in the app and pick any way to run the broker:
+
+| How | Command | Notes |
+|---|---|---|
+| PyPI, next to the app | `pip install channels-tutti-broker` | A wheel with the binary; puts `tutti-broker` on `PATH` |
+| PyPI, as a tool | `uv tool install channels-tutti-broker` or `pipx install channels-tutti-broker` | Its own environment, apart from the app |
+| Cargo | `cargo install tutti-broker` | Builds from source; needs Rust. Add `--version 0.1.0-rc.2` for a release candidate |
+| Docker | `docker run -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.2` | Listens on `tcp://0.0.0.0:7100`; see [Deploy](https://terminalkitten.github.io/channels-tutti/guides/deploy/) |
+| Binary | [GitHub releases](https://github.com/terminalkitten/channels-tutti/releases) | Static builds for Linux (x86_64, arm64, musl) and macOS (x86_64, arm64), with SHA-256 sums |
+
+Then start it:
 
 ```sh
-docker run -p 7100:7100 ghcr.io/terminalkitten/tutti-broker   # listens on tcp://0.0.0.0:7100
-cargo install tutti-broker
+tutti-broker --listen unix:///run/tutti.sock
+tutti-broker --help     # every option
 ```
 
-Static binaries for Linux (musl) and macOS are attached to each
-[GitHub release](https://github.com/terminalkitten/channels-tutti/releases).
+Wheels are built for Linux (manylinux and musllinux, x86_64 and arm64), macOS (x86_64 and
+arm64) and Windows (x64). On Windows the broker listens on TCP only.
 
 ## Try it
 

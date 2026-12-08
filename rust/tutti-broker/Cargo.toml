@@ -3,12 +3,13 @@ name = "tutti-broker"
 description = "Broker for tutti, a fast Django Channels channel layer"
 readme = "README.md"
 keywords = ["django", "channels", "websocket", "broker"]
-categories = ["network-programming"]
+categories = ["network-programming", "web-programming::websocket", "command-line-utilities"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "tutti-broker"
