@@ -57,5 +57,5 @@ fuzz/corpus/
 fuzz/artifacts/
 fuzz/Cargo.lock
 
-# Benchmark runs (bench_layer.py --save)
-bench/results/
+# Layer benchmarks, kept out of the repository
+bench/

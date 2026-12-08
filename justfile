@@ -78,15 +78,9 @@ smoke:
     cd tests/testproject
     TUTTI_TEST_LAYER=tutti TUTTI_TEST_SOCKET={{ socket }} uv run python manage.py tutti_smoke
 
-# Criterion micro-benchmarks, then the layer scenarios against channels_redis (needs `just redis`).
+# Criterion micro-benchmarks
 bench *args:
-    cargo build --release -p tutti-broker
-    cargo bench -p tutti-protocol -p tutti-broker
-    uv run python bench/bench_layer.py --broker target/release/tutti-broker {{ args }}
-
-# Write plans/benchmark.html from the saved bench runs (bench/results/*.json)
-bench-report:
-    uv run python bench/report.py plans/benchmark.html
+    cargo bench -p tutti-protocol -p tutti-broker {{ args }}
 
 # Start Redis for the reference tests
 redis:

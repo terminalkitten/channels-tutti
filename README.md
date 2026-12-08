@@ -139,7 +139,7 @@ Needs Rust, [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/).
 ```sh
 just dev                                   # uv sync + maturin develop
 just check                                 # everything CI runs
-just bench --quick                         # benchmarks (needs `just redis`)
+just bench                                 # Rust micro-benchmarks
 ```
 
 The wire protocol is in [docs/reference/protocol.md](docs/reference/protocol.md), and benchmarks are in

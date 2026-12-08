@@ -14,8 +14,6 @@ Tutti 0.1.0-rc.1 against channels_redis 4.3: `RedisChannelLayer` (redis) and
 - The machine had other work running (load average about 7). Compare layers within this run;
   don't read the numbers as absolutes.
 
-To run them yourself from a checkout: `just redis`, then `just bench`.
-
 ## Latency
 
 One sender and one receiver on a specific channel, each message received before the next is sent.

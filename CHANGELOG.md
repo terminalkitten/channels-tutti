@@ -73,8 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/guides/security.md`, a decoder fuzz target, and `cargo deny` / `cargo audit` in CI.
 - `tutti-broker`: Prometheus metrics on `--metrics-listen` (`tutti_` prefix), a
   tracing span per connection, and `--log-format json`.
-- `just bench`: criterion benches and the layer scenarios against channels_redis;
-  results in `docs/reference/benchmarks.md`.
+- `just bench`: criterion micro-benchmarks. Results against channels_redis are in
+  `docs/reference/benchmarks.md`.
 - Packaging: the `channels-tutti-broker` wheel and the `broker` extra, a distroless
   Docker image, the release workflow and `just release-prep`.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
