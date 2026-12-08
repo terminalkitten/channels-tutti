@@ -60,7 +60,6 @@ class ChatConsumer(AsyncWebsocketConsumer):
         self.group = f"chat.{self.scope['url_route']['kwargs']['room']}"
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
-        await self.notify(f"Server process {os.getpid()}, channel {self.channel_name}")
 
     async def disconnect(self, code: int) -> None:
         await self.channel_layer.group_discard(self.group, self.channel_name)
@@ -80,7 +79,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.notify("Only the Tutti layer can drop its broker connection.")
             return
         await client._reconnect(DROP_SECONDS)
-        await self.notify(f"Broker connection dropped for {DROP_SECONDS:g} s.")
+        pid = os.getpid()
+        await self.notify(f"Process {pid} dropped its broker connection for {DROP_SECONDS:g} s.")
         await asyncio.sleep(DROP_SECONDS)
         await self.notify("Reconnected: messages sent meanwhile follow.")
 
