@@ -43,10 +43,14 @@ testproject server="uvicorn" layer=env("TUTTI_TEST_LAYER", "tutti"):
     set -euo pipefail
     mkdir -p tmp
     export TUTTI_TEST_LAYER={{ layer }} TUTTI_TEST_SOCKET={{ socket }}
+    broker="" peer=""
+    # Stop the app servers first, so their consumers can still leave their groups.
+    trap '[ -n "$peer" ] && wait "$peer"; [ -n "$broker" ] && kill "$broker"' EXIT
     if [ "{{ layer }}" = tutti ]; then
         cargo build -p tutti-broker
-        target/debug/tutti-broker --listen unix://{{ socket }} &
-        trap 'kill $!' EXIT
+        # Its own session: Ctrl+C reaches the app servers, not the broker.
+        perl -MPOSIX -e 'setsid(); exec @ARGV' target/debug/tutti-broker --listen unix://{{ socket }} &
+        broker=$!
     fi
     # The in-memory layer only works within one process.
     workers=$([ "{{ layer }}" = inmemory ] && echo 1 || echo 2)
@@ -59,7 +63,7 @@ testproject server="uvicorn" layer=env("TUTTI_TEST_LAYER", "tutti"):
             if [ "$workers" = 2 ]; then
                 echo "Second process: http://127.0.0.1:8001/chat/lobby/"
                 uv run uvicorn testproject.asgi:application --port 8001 &
-                trap 'kill $(jobs -p)' EXIT
+                peer=$!
             fi
             uv run uvicorn testproject.asgi:application --port 8000 ;;
         granian) uv run granian --interface asgi --port 8000 --workers "$workers" testproject.asgi:application ;;
