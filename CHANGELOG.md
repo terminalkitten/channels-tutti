@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/SECURITY.md`, a decoder fuzz target, and `cargo deny` / `cargo audit` in CI.
 - `tutti-broker`: Prometheus metrics on `--metrics-listen` (`tutti_` prefix), a
   tracing span per connection, and `--log-format json`.
-- `just bench`: criterion benches and the layer scenarios against channels_redis.
+- `just bench`: criterion benches and the layer scenarios against channels_redis;
+  results in `docs/BENCHMARKS.md`.
 - Packaging: the `channels-tutti-broker` wheel and the `broker` extra, a distroless
   Docker image, the release workflow, `just release-prep` and `docs/RELEASING.md`.
 - The channels_redis 4.3.0 test suite, ported to `tests/reference/` and run against both
@@ -49,5 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Specific channels route by the token before the `!`, so `new_channel(prefix)` works
   with any prefix, as in channels_redis.
+- A `receive` for a message already queued completes without a round trip through the
+  Rust runtime: about 2.5× more fan-out deliveries per second.
 - `new_channel()` waits for the broker connection, so its name is routable at once.
 - Message and group expiry round up to the next whole second, as in channels_redis.
