@@ -3,12 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tutti_protocol::names::{
@@ -34,7 +33,10 @@ pub struct ConnOpts {
     pub outbound_capacity: usize,
 }
 
-type Source<S> = SplitStream<Framed<S, LengthDelimitedCodec>>;
+type Source<S> = FramedRead<ReadHalf<S>, LengthDelimitedCodec>;
+
+/// Length prefix of every frame, from [`codec`].
+const LEN_FIELD: usize = 4;
 
 fn goodbye(reason: &str) -> Bytes {
     encode(&Frame::Goodbye {
@@ -60,7 +62,9 @@ async fn serve<S>(stream: S, state: Arc<State>, opts: Arc<ConnOpts>, shutdown: C
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sink, mut source) = Framed::new(stream, codec(opts.max_frame_length)).split();
+    let (read, write) = tokio::io::split(stream);
+    let mut source = FramedRead::new(read, codec(opts.max_frame_length));
+    let mut sink = FramedWrite::new(write, codec(opts.max_frame_length));
 
     let mut nonce = [0u8; NONCE_LEN];
     if getrandom::fill(&mut nonce).is_err() {
@@ -145,19 +149,16 @@ where
             metrics::inc(&counting.metrics.frames_out[usize::from(op)]);
         }
     };
-    // Writes the kept DELIVERs first, then the queue. On a write error, hands back what
-    // it didn't write and its queue, so undelivered DELIVERs can go to the grace buffer.
+    // Writes the kept DELIVERs first, then the queue. On a write error, hands back the
+    // frames none of which reached the socket, and its queue, so undelivered DELIVERs can
+    // go to the grace buffer.
     let mut writer = tokio::spawn(async move {
         let mut rx = rx;
         let mut batch = replay;
         loop {
-            for frame in &batch {
-                count(frame);
-                if sink.feed(frame.clone()).await.is_err() {
-                    return Some((batch, rx));
-                }
-            }
-            if sink.flush().await.is_err() {
+            batch.iter().for_each(&count);
+            if let Err(unwritten) = write_batch(&mut sink, &batch).await {
+                batch.drain(..unwritten);
                 return Some((batch, rx));
             }
             batch.clear();
@@ -170,7 +171,7 @@ where
                 batch.push(more);
             }
         }
-        let _ = sink.close().await;
+        let _ = SinkExt::<Bytes>::close(&mut sink).await;
         None
     });
 
@@ -207,6 +208,40 @@ where
         }
         state.keep_unsent(&proc_key, &frames);
     }
+}
+
+/// Writes and flushes `batch`. On failure, the index of the first frame of the unwritten
+/// tail: frames before it were at least partly handed to the stream, so they're never
+/// sent again (at most once).
+async fn write_batch<W: AsyncWrite + Unpin>(
+    sink: &mut FramedWrite<W, LengthDelimitedCodec>,
+    batch: &[Bytes],
+) -> Result<(), usize> {
+    let mut fed = 0;
+    for frame in batch {
+        if sink.feed(frame.clone()).await.is_err() {
+            break;
+        }
+        fed += 1;
+    }
+    if fed == batch.len() && SinkExt::<Bytes>::flush(sink).await.is_ok() {
+        return Ok(());
+    }
+    let mut left = sink.write_buffer().len();
+    let mut unwritten = fed;
+    while let Some(frame) = unwritten.checked_sub(1).map(|i| &batch[i]) {
+        if left < LEN_FIELD + frame.len() {
+            break;
+        }
+        left -= LEN_FIELD + frame.len();
+        unwritten -= 1;
+    }
+    tracing::debug!(
+        attempted = unwritten,
+        unwritten = batch.len() - unwritten,
+        "write failed"
+    );
+    Err(unwritten)
 }
 
 async fn read_loop<S>(
@@ -363,4 +398,82 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
         Frame::Ping { nonce } => Frame::Pong { nonce },
         _ => return Err(()),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use super::*;
+
+    /// Accepts `room` bytes, then fails.
+    struct Breaks {
+        room: usize,
+        got: Vec<u8>,
+    }
+
+    impl AsyncWrite for Breaks {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.room == 0 {
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            self.got.extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn frames(n: usize) -> Vec<Bytes> {
+        (0..n).map(|i| Bytes::from(vec![i as u8; 10])).collect()
+    }
+
+    #[tokio::test]
+    async fn failed_write_hands_back_only_frames_never_written() {
+        let batch = frames(5);
+        // Frames 0 and 1 whole, 2 bytes of frame 2.
+        let mut sink = FramedWrite::new(
+            Breaks {
+                room: 30,
+                got: vec![],
+            },
+            codec(1024),
+        );
+        assert_eq!(write_batch(&mut sink, &batch).await, Err(3));
+        assert_eq!(sink.get_ref().got.len(), 30);
+
+        // Fails while making room mid-batch: frames never encoded are unwritten too.
+        let mut sink = FramedWrite::new(
+            Breaks {
+                room: 14,
+                got: vec![],
+            },
+            codec(1024),
+        );
+        sink.set_backpressure_boundary(28);
+        assert_eq!(write_batch(&mut sink, &batch).await, Err(1));
+
+        let mut sink = FramedWrite::new(
+            Breaks {
+                room: 70,
+                got: vec![],
+            },
+            codec(1024),
+        );
+        assert_eq!(write_batch(&mut sink, &batch).await, Ok(()));
+    }
 }

@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `tutti-broker`: a grace buffer bigger than `--outbound-capacity` lost everything past
   the outbound queue's capacity on replay.
+- `tutti-broker`: after a failed write, DELIVERs the socket had already taken went back
+  to the grace buffer too, and could be delivered twice. Only those never written are
+  kept now.
 
 ## [0.1.0-rc.1] - 2026-12-08
 
