@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from typing import Any
 
 from asgiref.sync import async_to_sync
@@ -11,6 +12,8 @@ from channels.generic.websocket import (
 )
 
 WORKER_CHANNEL = "worker-tasks"
+DROP_COMMAND = "/drop"
+DROP_SECONDS = 3.0
 
 ECHO_EXTRAS: dict[str, Any] = {
     "bytes": b"\x00\x01tutti\xff",
@@ -57,14 +60,32 @@ class ChatConsumer(AsyncWebsocketConsumer):
         self.group = f"chat.{self.scope['url_route']['kwargs']['room']}"
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
+        await self.notify(f"Server process {os.getpid()}, channel {self.channel_name}")
 
     async def disconnect(self, code: int) -> None:
         await self.channel_layer.group_discard(self.group, self.channel_name)
 
     async def receive(self, text_data: str | None = None, bytes_data: bytes | None = None) -> None:
+        if text_data == DROP_COMMAND:
+            await self.drop_broker_connection()
+            return
         await self.channel_layer.group_send(
             self.group, {"type": "chat.message", "text": text_data or ""}
         )
+
+    async def drop_broker_connection(self) -> None:
+        """Drops the broker connection for a while; the broker buffers what's sent meanwhile."""
+        client = getattr(self.channel_layer, "_client", None)
+        if client is None:
+            await self.notify("Only the Tutti layer can drop its broker connection.")
+            return
+        await client._reconnect(DROP_SECONDS)
+        await self.notify(f"Broker connection dropped for {DROP_SECONDS:g} s.")
+        await asyncio.sleep(DROP_SECONDS)
+        await self.notify("Reconnected: messages sent meanwhile follow.")
+
+    async def notify(self, text: str) -> None:
+        await self.send(text_data=json.dumps({"text": text, "system": True}))
 
     async def chat_message(self, event: dict) -> None:
         await self.send(text_data=json.dumps({"text": event["text"]}))

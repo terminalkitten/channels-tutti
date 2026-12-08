@@ -54,7 +54,14 @@ testproject server="uvicorn" layer=env("TUTTI_TEST_LAYER", "tutti"):
     uv run python manage.py migrate --verbosity 0
     echo "Chat: http://127.0.0.1:8000/chat/lobby/ (layer {{ layer }}, server {{ server }})"
     case "{{ server }}" in
-        uvicorn) uv run uvicorn testproject.asgi:application --port 8000 --workers "$workers" ;;
+        uvicorn)
+            # Two processes, not --workers 2: on macOS that sends every connection to one worker.
+            if [ "$workers" = 2 ]; then
+                echo "Second process: http://127.0.0.1:8001/chat/lobby/"
+                uv run uvicorn testproject.asgi:application --port 8001 &
+                trap 'kill $(jobs -p)' EXIT
+            fi
+            uv run uvicorn testproject.asgi:application --port 8000 ;;
         granian) uv run granian --interface asgi --port 8000 --workers "$workers" testproject.asgi:application ;;
         daphne) uv run daphne -p 8000 testproject.asgi:application ;;
         *) echo "unknown server {{ server }}: use uvicorn, daphne or granian" >&2; exit 2 ;;

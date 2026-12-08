@@ -6,7 +6,8 @@
   <style>
     body { font: 16px/1.4 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; }
     #log { border: 1px solid #ccc; height: 20rem; overflow-y: auto; padding: .5rem; }
-    #status { color: #666; }
+    #status, .system { color: #666; }
+    .system { font-style: italic; }
   </style>
 </head>
 <body>
@@ -18,6 +19,10 @@
     <input id="text" autocomplete="off" autofocus>
     <button>Send</button>
   </form>
+  <p>
+    <button id="drop" type="button">Drop broker connection (3 s)</button>
+    Open this room on a second server process too, and send from there while this one is dropped.
+  </p>
   {{ room|json_script:"room-name" }}
   <script>
     const room = JSON.parse(document.getElementById("room-name").textContent);
@@ -28,11 +33,14 @@
     ws.onopen = () => status.textContent += " connected.";
     ws.onclose = () => status.textContent += " closed.";
     ws.onmessage = (e) => {
+      const message = JSON.parse(e.data);
       const p = document.createElement("p");
-      p.textContent = JSON.parse(e.data).text;
+      p.textContent = message.text;
+      if (message.system) p.className = "system";
       log.append(p);
       log.scrollTop = log.scrollHeight;
     };
+    document.getElementById("drop").onclick = () => ws.send("/drop");
     document.getElementById("form").onsubmit = (e) => {
       e.preventDefault();
       const input = document.getElementById("text");
