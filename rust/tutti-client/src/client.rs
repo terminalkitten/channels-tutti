@@ -321,10 +321,8 @@ impl Client {
                 answered: false,
                 recv_channel,
             };
-            // A reconnect may have cleared `pending` since `generation` was read. Then the
-            // next connection would send the frame with no one waiting for its reply.
-            // The connection is not Up again until it has cleared `pending`, so check Up
-            // first, then that the entry survived.
+            // A reconnect may have cleared `pending` since `generation` was read; it
+            // clears it before going Up again, so check Up, then the entry.
             if self.generation.load(Ordering::SeqCst) != generation
                 || !matches!(*self.state.borrow(), State::Up)
                 || !self.pending.contains_key(&req_id)
@@ -836,6 +834,9 @@ async fn handshake(stream: Stream, proc_key: &str) -> std::result::Result<Welcom
         } => {}
         other => return Err(format!("expected CHALLENGE, got {other:?}")),
     }
+    // The same key on every connection, even after `proc_key_in_use`: the broker drops
+    // the old connection within 3 heartbeats, and a new key would orphan every specific
+    // channel this process has handed out.
     let hello = Frame::Hello {
         version: PROTOCOL_VERSION,
         proc_key: proc_key.to_owned(),
@@ -855,9 +856,6 @@ async fn handshake(stream: Stream, proc_key: &str) -> std::result::Result<Welcom
             max_frame_length,
             heartbeat_ms,
         }),
-        // On `proc_key_in_use` we keep our key and retry: the broker drops the old
-        // connection within 3 heartbeats, and a new key would orphan every specific
-        // channel this process has handed out.
         Frame::Goodbye { reason } => Err(format!("broker refused the connection: {reason}")),
         other => Err(format!("expected WELCOME, got {other:?}")),
     }

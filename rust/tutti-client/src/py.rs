@@ -541,7 +541,7 @@ impl Client {
         heartbeat_ms: Option<u32>,
         worker_threads: Option<usize>,
     ) -> PyResult<Self> {
-        // First host only; sharding across brokers is a later design (plan Phase 7).
+        // First host only: no sharding across brokers yet.
         let host = hosts
             .into_iter()
             .next()
@@ -624,8 +624,8 @@ impl Client {
             .transpose()
     }
 
-    /// If the awaiting task is cancelled after the message left the broker but before
-    /// Python saw it, the message goes back to the front of its channel.
+    // A message that arrives after the awaiting task was cancelled goes back to the
+    // front of its channel.
     fn receive<'py>(&self, py: Python<'py>, channel: String) -> PyResult<Bound<'py, PyAny>> {
         check_channel(&channel)?;
         let core = self.core()?;
