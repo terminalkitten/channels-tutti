@@ -336,8 +336,7 @@ impl<'a> R<'a> {
 /// The opcode of an encoded frame body, without decoding the rest.
 pub fn peek_opcode(body: &[u8]) -> Option<u8> {
     match body {
-        [0x91..=0x9f, 0xcc, op, ..] => Some(*op),
-        [0x91..=0x9f, op @ 0x00..=0x7f, ..] => Some(*op),
+        [0x91..=0x9f, 0xcc, op, ..] | [0x91..=0x9f, op @ 0x00..=0x7f, ..] => Some(*op),
         _ => None,
     }
 }

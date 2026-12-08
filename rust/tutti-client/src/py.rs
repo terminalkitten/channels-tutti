@@ -330,12 +330,12 @@ impl Client {
     /// Closes this process's connection. The next call opens a new one, with a new
     /// process key: specific channels named before `close()` no longer route here.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        if let Some((_, core)) = self
+        let core = self
             .core
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some((_, core)) = core {
             core.close();
         }
         future_into_py::<ProcRuntime, _, _>(py, async move { Ok(()) })
@@ -343,9 +343,9 @@ impl Client {
 
     /// Puts a received message back at the front of its channel, for a task cancelled
     /// after its `receive` future already held the message.
-    fn put_back(&self, channel: String, message: &Bound<'_, PyAny>) -> PyResult<()> {
-        check_channel(&channel)?;
-        self.core().put_back(&channel, encode_message(message)?);
+    fn put_back(&self, channel: &str, message: &Bound<'_, PyAny>) -> PyResult<()> {
+        check_channel(channel)?;
+        self.core().put_back(channel, encode_message(message)?);
         Ok(())
     }
 

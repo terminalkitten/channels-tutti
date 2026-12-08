@@ -195,7 +195,7 @@ where
         while let Ok(frame) = rx.try_recv() {
             frames.push(frame);
         }
-        state.keep_unsent(&proc_key, frames);
+        state.keep_unsent(&proc_key, &frames);
     }
 }
 
@@ -288,7 +288,7 @@ fn dispatch(frame: Frame, state: &State, conn: &Arc<Conn>) -> Result<Option<Fram
             if !is_valid_channel(&channel) {
                 err(req_id, ErrorCode::InvalidName, BAD_CHANNEL)
             } else {
-                ok_or_err(req_id, state.send(channel, ttl(ttl_ms), payload))
+                ok_or_err(req_id, state.send(channel, ttl(ttl_ms), &payload))
             }
         }
         Frame::Recv { req_id, channel } => {

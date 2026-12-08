@@ -21,7 +21,7 @@ fn send(c: &mut Criterion) {
     g.bench_function("specific", |b| {
         b.iter(|| {
             state
-                .send(black_box(specific).into(), TTL, payload.clone())
+                .send(black_box(specific).into(), TTL, &payload)
                 .unwrap();
             rx.try_recv().unwrap();
         });
@@ -29,7 +29,7 @@ fn send(c: &mut Criterion) {
     g.bench_function("normal_then_recv", |b| {
         b.iter(|| {
             state
-                .send(black_box("asgi.worker").into(), TTL, payload.clone())
+                .send(black_box("asgi.worker").into(), TTL, &payload)
                 .unwrap();
             state
                 .recv(&conn, 1, black_box("asgi.worker").into())
@@ -42,7 +42,7 @@ fn send(c: &mut Criterion) {
                 .recv(&conn, 1, black_box("asgi.worker").into())
                 .is_none());
             state
-                .send(black_box("asgi.worker").into(), TTL, payload.clone())
+                .send(black_box("asgi.worker").into(), TTL, &payload)
                 .unwrap();
             rx.try_recv().unwrap();
         });

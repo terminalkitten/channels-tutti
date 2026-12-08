@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -109,7 +110,11 @@ pub struct Client {
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("system randomness unavailable");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    buf.iter()
+        .fold(String::with_capacity(bytes * 2), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        })
 }
 
 impl Client {
@@ -430,7 +435,7 @@ impl Client {
                     self.complete(req_id, Reply::Payload(payload));
                 }
             }
-            Frame::Deliver { local_ids, payload } => self.deliver(local_ids, payload),
+            Frame::Deliver { local_ids, payload } => self.deliver(local_ids, &payload),
             _ => {}
         }
     }
@@ -468,7 +473,7 @@ impl Client {
         self.returned.entry(channel).or_default().push_back(payload);
     }
 
-    fn deliver(&self, local_ids: Vec<String>, payload: Bytes) {
+    fn deliver(&self, local_ids: Vec<String>, payload: &Bytes) {
         let now = Instant::now();
         let expires = tutti_protocol::expiry_deadline(self.cfg.expiry);
         for id in local_ids {
