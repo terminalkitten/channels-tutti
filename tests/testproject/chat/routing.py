@@ -15,7 +15,7 @@ websocket_urlpatterns = [
     path("ws/sync-chat/<str:room>/", SyncChatConsumer.as_asgi()),
     path("ws/echo/", JsonEchoConsumer.as_asgi()),
     path("ws/stream/<str:room>/", StreamConsumer.as_asgi()),
-    path("ws/demo/<str:room>/", DemoConsumer.as_asgi()),
+    path("ws/demo/<str:channels>/", DemoConsumer.as_asgi()),
 ]
 
 channel_routes = {

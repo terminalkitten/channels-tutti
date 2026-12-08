@@ -12,7 +12,7 @@ from channels.testing import WebsocketCommunicator
 from channels.worker import Worker
 from django.core.management import call_command
 
-from chat.consumers import ECHO_EXTRAS, WORKER_CHANNEL, to_json, type_names
+from chat.consumers import DEMO_CHANNELS, ECHO_EXTRAS, WORKER_CHANNEL, to_json, type_names
 from conftest import Broker
 from testproject.asgi import application
 
@@ -121,25 +121,109 @@ async def test_stream_ordering(layer: Any) -> None:
     await disconnect(*viewers)
 
 
-async def test_demo_blast_reaches_room_members(layer: Any) -> None:
-    members = [await connect("/ws/demo/r0/") for _ in range(3)]
-    elsewhere = await connect("/ws/demo/r9/")
+async def receive_until(communicator: WebsocketCommunicator, key: str) -> list[dict]:
+    """Messages up to and including the first one with ``key``."""
+    received = [await communicator.receive_json_from()]
+    while key not in received[-1]:
+        received.append(await communicator.receive_json_from())
+    return received
 
-    await members[0].send_json_to({"blast": {"messages": 50, "rooms": 1, "size": 8}})
 
-    blaster = [await members[0].receive_json_from() for _ in range(51)]
-    assert [m["done"] for m in blaster if "done" in m] == [
-        {"sent": 50, "elapsed": ANY, "per_room": [50]}
+async def test_demo_traffic_reaches_channel_members(layer: Any) -> None:
+    bots = await connect("/ws/demo/lobby/")
+    member = await connect("/ws/demo/dev,ops/")
+    src = (await bots.receive_json_from())["hello"]["src"]
+    await member.receive_json_from()
+
+    await bots.send_json_to({"traffic": 200})
+    *_, report = await receive_until(bots, "report")
+    await bots.send_json_to({"traffic": 0})
+    report = report["report"]
+    events = [await member.receive_json_from() for _ in range(5)]
+    assert {e["channel"] for e in events} <= {"dev", "ops"}
+    assert {(e["src"], e["epoch"]) for e in events} == {(src, report["epoch"])}
+    assert {e["kind"] for e in events} <= {"msg", "react", "typing"}
+    assert set(report["sent"]) <= set(DEMO_CHANNELS)
+    await disconnect(bots, member)
+
+
+async def test_demo_burst_done_report(layer: Any) -> None:
+    bots = await connect("/ws/demo/lobby/")
+    member = await connect("/ws/demo/dev,ops,memes/")
+    await bots.receive_json_from()
+    await member.receive_json_from()
+
+    await bots.send_json_to({"burst": 150})
+    *events, done = await receive_until(bots, "done")
+    done = done["done"]
+    assert sum(done["sent"].values()) == 150
+    assert done["elapsed"] >= 0
+    events += [
+        await bots.receive_json_from() for _ in range(done["sent"].get("lobby", 0) - len(events))
     ]
-    assert sorted(m["seq"] for m in blaster if "seq" in m) == list(range(50))
-    for member in members[1:]:
-        seqs = [(await member.receive_json_from())["seq"] for _ in range(50)]
-        assert sorted(seqs) == list(range(50))
-    assert await elsewhere.receive_nothing()
+    assert {e["epoch"] for e in events} == {done["epoch"]}
+    assert await bots.receive_nothing()
+    expected = sum(done["sent"].get(name, 0) for name in ("dev", "ops", "memes"))
+    received = [await member.receive_json_from() for _ in range(expected)]
+    assert {e["epoch"] for e in received} == {done["epoch"]}
+    assert await member.receive_nothing()
+    await disconnect(bots, member)
 
-    await members[1].send_json_to({"blast": {"messages": 0, "rooms": 1, "size": 8}})
-    assert "error" in await members[1].receive_json_from()
-    await disconnect(*members, elsewhere)
+
+async def test_demo_post_and_view(layer: Any) -> None:
+    alice = await connect("/ws/demo/lobby/")
+    bob = await connect("/ws/demo/lobby/")
+    await alice.receive_json_from()
+    await bob.receive_json_from()
+
+    post = {"channel": "lobby", "user": "Guest 7", "text": "hi all"}
+    await alice.send_json_to({"post": post})
+    assert await bob.receive_json_from() == {
+        "type": "demo.event",
+        "kind": "msg",
+        "sent": ANY,
+        "src": "",
+        **post,
+    }
+    await alice.receive_json_from()
+
+    await bob.send_json_to({"view": "dev"})
+    assert await bob.receive_json_from() == {"view": "dev"}
+    await alice.send_json_to({"post": post})
+    await alice.receive_json_from()
+    assert await bob.receive_nothing()
+    await disconnect(alice, bob)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        {"burst": 0},
+        {"burst": 20_001},
+        {"traffic": 5_001},
+        {"traffic": "200"},
+        {"traffic": True},
+        {"view": "nowhere"},
+        {"post": {"channel": "lobby", "user": "x", "text": "y" * 501}},
+        {"post": {"channel": "lobby", "user": "x"}},
+        {"shout": 1},
+        {"traffic": 1, "burst": 1},
+        [1],
+    ],
+)
+async def test_demo_rejects_bad_input(layer: Any, command: Any) -> None:
+    socket = await connect("/ws/demo/lobby/")
+    await socket.receive_json_from()
+    await socket.send_json_to(command)
+    assert "error" in await socket.receive_json_from()
+    await disconnect(socket)
+
+
+@pytest.mark.parametrize("channels", ["nowhere", "lobby,lobby", "lobby,dev,ops,memes"])
+async def test_demo_rejects_bad_channels(layer: Any, channels: str) -> None:
+    communicator = WebsocketCommunicator(application, f"/ws/demo/{channels}/")
+    connected, _ = await communicator.connect()
+    assert not connected
 
 
 async def test_worker_channel(layer: Any) -> None:
@@ -208,3 +292,5 @@ def test_demo_page(client: Any) -> None:
     response = client.get("/demo/")
     assert response.status_code == 200
     assert b"/ws/demo/" in response.content
+    assert b"#7c5cbf" in response.content.lower()
+    assert b'"lobby"' in response.content

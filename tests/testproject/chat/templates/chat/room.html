@@ -23,7 +23,7 @@
     <button id="drop" type="button">Drop broker connection (3 s)</button>
     Open this room on a second server process too, and send from there while this one is dropped.
   </p>
-  <p><a href="/demo/">Performance demo</a>: hundreds of clients, thousands of messages, live.</p>
+  <p><a href="/demo/">Live chat at scale</a>: hundreds of bots in ten channels, thousands of messages a second, live numbers.</p>
   {{ room|json_script:"room-name" }}
   <script>
     const room = JSON.parse(document.getElementById("room-name").textContent);

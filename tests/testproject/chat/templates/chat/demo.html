@@ -3,176 +3,513 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tutti realtime demo</title>
+  <title>Tutti chat</title>
   <style>
-    :root { --accent: #7c5cbf; --good: #2e9e5b; --bad: #c8463c; --ink: #222; --muted: #777; --line: #e6e3ec; }
+    :root {
+      --ink: #1f1d29; --muted: #6f6b7d; --faint: #a19dae; --line: #e9e6f0; --side: #f6f4fa;
+      --accent: #7c5cbf; --accent-ink: #5e3fa3; --accent-soft: #efe9f9;
+      --sprout: #3a9a4c; --sprout-soft: #e6f4e8; --bad: #c8463c;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
     * { box-sizing: border-box; }
-    body { font: 15px/1.4 system-ui, sans-serif; color: var(--ink); background: #fafafc; max-width: 64rem; margin: 2rem auto; padding: 0 1rem; }
-    h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
-    .layer { display: inline-block; background: var(--accent); color: #fff; border-radius: 1rem; padding: .1rem .7rem; font-size: .9rem; vertical-align: middle; margin-left: .5rem; }
-    .muted { color: var(--muted); font-size: .9rem; }
-    form { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: end; margin: 1.25rem 0; }
-    label { display: flex; flex-direction: column; font-size: .8rem; color: var(--muted); gap: .2rem; }
-    input, select { font: inherit; width: 7.5rem; padding: .3rem .4rem; border: 1px solid #ccc; border-radius: .3rem; background: #fff; }
-    button { font: inherit; padding: .4rem 1.1rem; border-radius: .3rem; border: 1px solid var(--accent); background: #fff; color: var(--accent); cursor: pointer; }
-    button.primary { background: var(--accent); color: #fff; }
-    button:disabled { opacity: .4; cursor: default; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin-bottom: 1rem; }
-    .stat { background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .7rem; }
-    .stat b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; font-weight: 600; }
-    .stat span { font-size: .75rem; color: var(--muted); }
-    .good { color: var(--good); } .bad { color: var(--bad); }
-    .panels { display: grid; grid-template-columns: 1fr 1.4fr; gap: 1rem; }
-    @media (max-width: 50rem) { .panels { grid-template-columns: 1fr; } }
-    .panel { background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .7rem; }
-    .panel h2 { font-size: .85rem; font-weight: 600; margin: 0 0 .5rem; color: var(--muted); }
-    canvas { display: block; width: 100%; height: 16rem; }
-    #error { color: var(--bad); }
+    html, body { height: 100%; }
+    body { margin: 0; font: 14px/1.45 var(--font); color: var(--ink); background: #fff; -webkit-font-smoothing: antialiased; }
+    button, input { font: inherit; color: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .app { display: grid; grid-template-columns: 240px minmax(0, 1fr) 328px; height: 100vh; }
+
+    .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+    .workspace { display: flex; align-items: center; gap: .65rem; padding: 1rem 1rem .9rem; border-bottom: 1px solid var(--line); }
+    .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 17px; }
+    .workspace b { display: block; font-size: 15px; }
+    .workspace small { color: var(--muted); font-size: 12px; }
+    .side h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 1.1rem 1rem .35rem; }
+    #channels { list-style: none; margin: 0; padding: 0 .5rem; overflow-y: auto; flex: 1; }
+    .ch { display: flex; align-items: center; gap: .4rem; width: 100%; border: 0; background: none; padding: .32rem .55rem; border-radius: 7px; cursor: pointer; text-align: left; color: var(--muted); }
+    .ch:hover { background: #ece8f5; }
+    .ch .hash { color: var(--faint); width: .8rem; }
+    .ch .name { flex: 1; }
+    .ch .count { font-size: 12px; color: var(--faint); }
+    .ch .badge { background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; border-radius: 9px; padding: 0 .4rem; min-width: 1.25rem; text-align: center; line-height: 18px; }
+    .ch.unread { color: var(--ink); font-weight: 600; }
+    .ch.active { background: var(--accent); color: #fff; font-weight: 600; }
+    .ch.active .hash, .ch.active .count { color: rgba(255, 255, 255, .75); }
+    .online { display: flex; align-items: center; gap: .5rem; padding: .85rem 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+    .online b { color: var(--ink); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sprout); box-shadow: 0 0 0 3px var(--sprout-soft); }
+
+    .chat { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+    .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 1.5rem; border-bottom: 1px solid var(--line); }
+    .chat-head h1 { font-size: 17px; margin: 0; }
+    .chat-head p { margin: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .people { color: var(--muted); font-size: 13px; white-space: nowrap; }
+    #status { color: var(--bad); font-size: 13px; }
+    .stream-wrap { position: relative; flex: 1; min-height: 0; }
+    #stream { height: 100%; overflow-y: auto; padding: .75rem 0 .5rem; overflow-anchor: none; }
+    .empty { color: var(--muted); padding: 2rem 1.5rem; }
+    .msg { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: .7rem; padding: .35rem 1.5rem 0; }
+    .msg.cont { padding-top: 0; }
+    .msg.cont .av, .msg.cont .meta { display: none; }
+    .msg.cont .body { grid-column: 2; }
+    .msg:hover { background: #faf9fc; }
+    .av { width: 36px; height: 36px; border-radius: 50%; color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 600; margin-top: 2px; }
+    .meta { display: flex; align-items: baseline; gap: .5rem; }
+    .meta b { font-size: 14px; }
+    .meta time { font-size: 12px; color: var(--faint); }
+    .meta .you { font-size: 11px; color: var(--accent-ink); background: var(--accent-soft); border-radius: 4px; padding: 0 .3rem; }
+    .body p { margin: 0 0 .15rem; overflow-wrap: anywhere; }
+    .reacts { display: flex; gap: .3rem; flex-wrap: wrap; margin: .1rem 0 .3rem; }
+    .reacts:empty { display: none; }
+    .reacts span { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 0 .45rem; font-size: 12px; line-height: 22px; }
+    .reacts b { font-weight: 600; color: var(--muted); margin-left: .15rem; }
+    #pill { position: absolute; left: 50%; bottom: .75rem; transform: translateX(-50%); border: 0; background: var(--accent); color: #fff; border-radius: 16px; padding: .35rem .9rem; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(124, 92, 191, .35); }
+    #typing { height: 1.4rem; padding: 0 1.5rem; color: var(--muted); font-size: 12px; }
+    #composer { padding: 0 1.5rem 1.2rem; }
+    .box { display: flex; gap: .5rem; border: 1px solid #d9d4e5; border-radius: 10px; padding: .35rem .35rem .35rem .85rem; background: #fff; }
+    .box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .box input { flex: 1; border: 0; outline: 0; min-width: 0; padding: .3rem 0; }
+    .box button { border: 0; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 600; padding: 0 1rem; cursor: pointer; }
+    .box button:disabled { background: #cfc6e4; cursor: default; }
+
+    .live { border-left: 1px solid var(--line); overflow-y: auto; padding: 1rem 1.25rem 1.25rem; display: flex; flex-direction: column; gap: 1.1rem; background: #fdfcfe; }
+    .live-head { display: flex; align-items: center; justify-content: space-between; }
+    .live-head h2 { font-size: 15px; margin: 0; }
+    .layer { background: var(--accent-soft); color: var(--accent-ink); border-radius: 12px; padding: .1rem .6rem; font-size: 12px; font-weight: 600; }
+    .rate b { font-size: 40px; line-height: 1.05; font-weight: 700; letter-spacing: -.02em; }
+    .rate .unit { color: var(--muted); margin-left: .35rem; }
+    .rate .sub { color: var(--muted); font-size: 12px; margin-top: .15rem; }
+    .rate .sub b { font-size: inherit; color: var(--ink); font-weight: 600; letter-spacing: 0; }
+    #spark { display: block; width: 100%; height: 72px; margin-top: .7rem; }
+    .axis { display: flex; justify-content: space-between; color: var(--faint); font-size: 11px; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1px solid var(--line); border-radius: 10px; margin: 0; background: #fff; }
+    .stats div { padding: .55rem .7rem; }
+    .stats div:nth-child(n+4) { border-top: 1px solid var(--line); }
+    .stats div:not(:nth-child(3n+1)) { border-left: 1px solid var(--line); }
+    .stats dt { font-size: 11px; color: var(--muted); }
+    .stats dd { margin: 0; font-size: 16px; font-weight: 600; }
+    .good { color: var(--sprout); } .bad { color: var(--bad); }
+    #hint { margin: -.4rem 0 0; font-size: 12px; color: #8a4f0c; background: #fdf3e4; border-radius: 8px; padding: .5rem .7rem; }
+    .live h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 .45rem; }
+    .server { display: grid; grid-template-columns: 1fr auto; gap: .2rem .5rem; font-size: 13px; margin-bottom: .45rem; }
+    .server span:last-child { color: var(--muted); }
+    .bar { grid-column: 1 / -1; height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; }
+    .bar i { display: block; height: 100%; background: var(--sprout); transition: width .2s; }
+    .control { display: grid; grid-template-columns: 1fr auto; align-items: baseline; margin-bottom: .6rem; font-size: 13px; }
+    .control output { color: var(--muted); }
+    .control input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: .3rem 0 0; }
+    #burst { width: 100%; border: 1px solid var(--accent); background: #fff; color: var(--accent-ink); border-radius: 8px; padding: .5rem; font-weight: 600; cursor: pointer; }
+    #burst:hover:not(:disabled) { background: var(--accent-soft); }
+    #burst:disabled { opacity: .5; cursor: default; }
+    #burst-result { font-size: 12px; color: var(--muted); margin: .5rem 0 0; min-height: 2.4em; }
+    #burst-result b { color: var(--ink); }
+    .note { font-size: 12px; color: var(--faint); margin: auto 0 0; }
+    .note a { color: var(--accent-ink); }
+
+    @media (max-width: 1100px) { .app { grid-template-columns: 200px minmax(0, 1fr) 300px; } }
+    @media (max-width: 820px) {
+      .app { grid-template-columns: 1fr; grid-template-rows: auto 70vh auto; height: auto; }
+      .side { border-right: 0; border-bottom: 1px solid var(--line); }
+      #channels { display: flex; overflow-x: auto; padding-bottom: .5rem; }
+      .ch { white-space: nowrap; }
+      .side h2, .online { display: none; }
+      .live { border-left: 0; border-top: 1px solid var(--line); }
+    }
+    @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
   </style>
 </head>
 <body>
-  <h1>Tutti realtime demo <span class="layer">{{ layer }}</span></h1>
-  <p class="muted">
-    Opens real WebSockets, each in a random room. Blast makes the server <code>group_send</code> to random rooms as fast as it can.
-    Add <code>?peer=8001</code> to spread clients over both server processes. <a href="/chat/lobby/">Chat</a>
-  </p>
-  <form id="controls">
-    <label>Clients <input id="clients" type="number" min="1" max="250" value="100"></label>
-    <label>Rooms <input id="rooms" type="number" min="1" max="1000" value="20"></label>
-    <label>Messages per blast <input id="messages" type="number" min="1" max="100000" value="2000"></label>
-    <label>Payload
-      <select id="size">
-        <option value="16">16 B</option>
-        <option value="256" selected>256 B</option>
-        <option value="1024">1 KiB</option>
-        <option value="4096">4 KiB</option>
-        <option value="16384">16 KiB</option>
-      </select>
-    </label>
-    <button id="connect" type="button">Connect</button>
-    <button id="blast" type="button" class="primary" disabled>Blast</button>
-    <span id="status" class="muted"></span>
-  </form>
-  <p id="error" role="alert"></p>
-  <div class="stats">
-    <div class="stat"><b id="s-clients">0</b><span>clients connected</span></div>
-    <div class="stat"><b id="s-sent">–</b><span>messages sent</span></div>
-    <div class="stat"><b id="s-expected">–</b><span>expected deliveries</span></div>
-    <div class="stat"><b id="s-received">–</b><span>received</span></div>
-    <div class="stat"><b id="s-lost">–</b><span>lost</span></div>
-    <div class="stat"><b id="s-duration">–</b><span>duration (to last delivery)</span></div>
-    <div class="stat"><b id="s-send">–</b><span>server send time</span></div>
-    <div class="stat"><b id="s-rate">–</b><span>deliveries/s, peak</span></div>
-    <div class="stat"><b id="s-p50">–</b><span>latency p50, last 2 s</span></div>
-    <div class="stat"><b id="s-p99">–</b><span>latency p99, last 2 s</span></div>
+  <div class="app">
+    <aside class="side">
+      <header class="workspace">
+        <span class="logo" aria-hidden="true">T</span>
+        <div><b>Tutti</b><small>Live chat on the {{ layer }} layer</small></div>
+      </header>
+      <h2>Channels</h2>
+      <ul id="channels"></ul>
+      <div class="online"><span class="dot"></span><span><b id="online" class="num">1</b> users online</span></div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-head">
+        <div>
+          <h1 id="title"># lobby</h1>
+          <p id="topic"></p>
+        </div>
+        <span id="status" role="alert"></span>
+        <span class="people num" id="people"></span>
+      </header>
+      <div class="stream-wrap">
+        <div id="stream" role="log" aria-live="off"></div>
+        <button id="pill" type="button" hidden></button>
+      </div>
+      <div id="typing" aria-live="off"></div>
+      <form id="composer" autocomplete="off">
+        <div class="box">
+          <input id="text" maxlength="500" placeholder="Message #lobby" aria-label="Message">
+          <button disabled>Send</button>
+        </div>
+      </form>
+    </main>
+
+    <aside class="live" aria-label="Tutti live">
+      <div class="live-head"><h2>Tutti live</h2><span class="layer">{{ layer }}</span></div>
+      <section class="rate">
+        <b id="rate" class="num">0</b><span class="unit">deliveries/s</span>
+        <div class="sub">Peak <b id="peak" class="num">0</b>/s, bots post <b id="sent" class="num">0</b> messages/s</div>
+        <canvas id="spark" aria-label="Deliveries per second over the last 30 seconds"></canvas>
+        <div class="axis"><span>30 s ago</span><span>now</span></div>
+      </section>
+      <dl class="stats num">
+        <div><dt>Latency p50</dt><dd id="p50">–</dd></div>
+        <div><dt>Latency p99</dt><dd id="p99">–</dd></div>
+        <div><dt>In flight</dt><dd id="inflight">–</dd></div>
+        <div><dt>Delivered</dt><dd id="delivered">–</dd></div>
+        <div><dt>Expected</dt><dd id="expected">–</dd></div>
+        <div><dt>Lost</dt><dd id="lost">–</dd></div>
+      </dl>
+      <p id="hint" hidden>The app servers can't keep up, so messages queue in the layer. Lower the traffic or the members, or add server processes.</p>
+      <section>
+        <h3>Member sockets per server</h3>
+        <div id="servers"></div>
+      </section>
+      <section>
+        <label class="control">Bot traffic <output id="traffic-out" class="num"></output>
+          <input id="traffic" type="range" min="0" max="8" value="3">
+        </label>
+        <label class="control">Members <output id="members-out" class="num"></output>
+          <input id="members" type="range" min="10" max="250" step="10" value="100">
+        </label>
+        <button id="burst" type="button" disabled>Burst 5,000 messages</button>
+        <p id="burst-result" aria-live="polite"></p>
+      </section>
+      <p class="note">
+        Every member is a real websocket, a bot in one to three channels. Latency is receive time minus send time on this machine.
+        Add <code>?peer=8001</code> to spread members over both server processes. <a href="/chat/lobby/">Plain chat room</a>
+      </p>
+    </aside>
   </div>
-  <div class="panels">
-    <div class="panel"><h2>Clients (one dot each, lights up on delivery)</h2><canvas id="dots"></canvas></div>
-    <div class="panel"><h2>Deliveries per second, last 10 s</h2><canvas id="chart"></canvas></div>
-  </div>
-  <p class="muted">
-    Latency is the browser's receive time minus the server's send time; both clocks are this machine's, so it's only meaningful locally.
-    Lost counts deliveries that didn't arrive within 2 s of the last one, e.g. dropped by a full channel (capacity).
-  </p>
+  {{ channels|json_script:"channel-names" }}
   <script>
     const $ = (id) => document.getElementById(id);
+    const CHANNELS = JSON.parse($("channel-names").textContent);
+    const TOPICS = {
+      lobby: "Say hi. Everyone lands here first.", dev: "Code, reviews and the occasional bikeshed.",
+      ops: "Deploys, incidents and on-call handoffs.", design: "Mockups, type and pixel pushing.",
+      random: "Anything goes.", memes: "Strictly for professional purposes.",
+      support: "Customer questions and escalations.", sales: "Deals, demos and the pipeline.",
+      alerts: "Pages and monitors, mostly harmless.", music: "What everyone is listening to.",
+    };
+    const WEIGHTS = { lobby: 6, dev: 4, ops: 3, design: 2, random: 3, memes: 2, support: 2, sales: 1, alerts: 2, music: 1 };
+    const RATES = [0, 50, 100, 200, 500, 1000, 2000, 3000, 5000];
+    const BURST = 5000, KEEP = 200, SETTLE_MS = 3000, BUCKET_MS = 250, BUCKETS = 128, SPARK = 120, RING = 8192;
+    const COLORS = ["#3a9a4c", "#d07a3c", "#3f7fc4", "#c2557a", "#2a9499", "#9a7b2f", "#5b6bd6", "#b0569f"];
+
     const peer = new URLSearchParams(location.search).get("peer");
     const hosts = [location.host, ...(peer ? [`${location.hostname}:${peer}`] : [])];
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const BUCKET_MS = 100, BUCKETS = 100, SETTLE_MS = 2000, RING = 8192;
+    const me = sessionStorage.demoName ||= `Guest ${1000 + Math.floor(Math.random() * 9000)}`;
 
-    let clients = [];
-    let connecting = false;
-    let roomCount = 0;
-    let run = null;
-    const counts = new Float64Array(BUCKETS), stamps = new Float64Array(BUCKETS).fill(-1);
+    const chans = Object.fromEntries(CHANNELS.map((name) => [name, { members: 0, unread: 0, rep: null, log: [], typing: new Map() }]));
+    let view = "lobby", you = null, src = null, members = [], generation = 0, run = null;
+    let pending = [], rerender = true, paused = false, pinnedTop = 0, unseen = 0, sideDirty = true, lastUser = null, lastSent = 0, sentRate = 0;
+    const buckets = new Float64Array(BUCKETS), stamps = new Float64Array(BUCKETS).fill(-1);
     const ringLatency = new Float64Array(RING), ringAt = new Float64Array(RING);
     let ringNext = 0;
 
-    function disconnect() {
-      for (const c of clients) c.ws?.close();
-      clients = [];
+    const fmt = (n) => Number.isFinite(n) ? Math.round(n).toLocaleString("en") : "–";
+    const ms = (n) => !Number.isFinite(n) ? "–" : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n < 10 ? n.toFixed(1) : fmt(n)} ms`;
+    const clock = (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    const initials = (name) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+    const color = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+    // Sidebar
+
+    const sideItems = {};
+    for (const name of CHANNELS) {
+      const button = el("button", "ch");
+      button.type = "button";
+      button.append(el("span", "hash", "#"), el("span", "name", name), el("span", "count num"), el("span", "badge num"));
+      button.onclick = () => select(name);
+      const li = el("li");
+      li.append(button);
+      $("channels").append(li);
+      sideItems[name] = button;
     }
 
-    // Browsers open one websocket at a time per host and throttle a queue of pending ones.
-    async function connect() {
-      disconnect();
-      connecting = true;
-      $("error").textContent = "";
-      const n = Math.max(1, Math.min(250, +$("clients").value || 1));
-      roomCount = Math.max(1, Math.min(1000, +$("rooms").value || 1));
-      clients = Array.from({ length: n }, () => (
-        { room: Math.floor(Math.random() * roomCount), state: "connecting", flash: 0 }
-      ));
-      const mine = clients;
-      const worker = async (h) => {
-        for (let i = h; i < mine.length && clients === mine; i += hosts.length) await open(mine[i], i);
-      };
-      await Promise.all(hosts.map((_, h) => worker(h)));
-      if (clients !== mine) return;
-      connecting = false;
-      updateClients();
+    function drawSide() {
+      for (const name of CHANNELS) {
+        const c = chans[name], b = sideItems[name];
+        b.classList.toggle("active", name === view);
+        b.classList.toggle("unread", c.unread > 0 && name !== view);
+        b.children[2].textContent = c.members + (name === view);
+        b.children[3].textContent = c.unread < 1000 ? c.unread : `${(c.unread / 1000).toFixed(c.unread < 10000 ? 1 : 0)}k`;
+        b.children[3].hidden = !c.unread || name === view;
+      }
+      const open = members.filter((s) => s.state === "open").length;
+      $("online").textContent = fmt(open + 1);
+      $("people").textContent = `${fmt(chans[view].members + 1)} members`;
+      sideDirty = false;
     }
 
-    function open(c, i) {
-      return new Promise((settle) => {
-        c.ws = new WebSocket(`${scheme}://${hosts[i % hosts.length]}/ws/demo/r${c.room}/`);
-        c.ws.onopen = () => { c.state = "open"; updateClients(); settle(); };
-        c.ws.onclose = (e) => {
-          if (c.state === "connecting") {
-            $("error").textContent = `A websocket closed before opening (code ${e.code}). ` +
-              "Browsers cap open websockets (Firefox 200, Chrome about 255): close other demo tabs.";
+    function select(name) {
+      if (name === view) return;
+      view = name;
+      chans[name].unread = 0;
+      you?.readyState === WebSocket.OPEN && you.send(JSON.stringify({ view: name }));
+      $("title").textContent = `# ${name}`;
+      $("topic").textContent = TOPICS[name] ?? "";
+      $("text").placeholder = `Message #${name}`;
+      rerender = true;
+      sideDirty = true;
+    }
+
+    // Stream
+
+    function ingest(name, m) {
+      const c = chans[name];
+      if (m.kind === "msg") {
+        const item = { user: m.user, text: m.text, sent: m.sent, reactions: null, el: null };
+        c.log.push(item);
+        if (c.log.length > KEEP * 2) c.log.splice(0, c.log.length - KEEP);
+        c.typing.delete(m.user);
+        if (name === view) {
+          pending.push(item);
+          if (pending.length > KEEP) { pending = []; rerender = true; }
+        } else {
+          c.unread++;
+          sideDirty = true;
+        }
+      } else if (m.kind === "react") {
+        const tail = c.log.slice(-4);
+        const item = tail[Math.floor(Math.random() * tail.length)];
+        if (!item) return;
+        item.reactions ??= new Map();
+        item.reactions.set(m.emoji, (item.reactions.get(m.emoji) ?? 0) + 1);
+        if (item.el) drawReactions(item);
+      } else if (m.kind === "typing") {
+        c.typing.set(m.user, Date.now() + 3000);
+      }
+    }
+
+    function drawReactions(item) {
+      const box = item.el.querySelector(".reacts");
+      box.replaceChildren(...[...item.reactions].map(([emoji, n]) => {
+        const chip = el("span", null, emoji);
+        chip.append(el("b", "num", n));
+        return chip;
+      }));
+    }
+
+    function messageRow(item) {
+      const cont = item.user === lastUser && item.sent - lastSent < 120000;
+      lastUser = item.user;
+      lastSent = item.sent;
+      const row = el("div", cont ? "msg cont" : "msg");
+      const av = el("div", "av", initials(item.user));
+      av.style.background = item.user === me ? "var(--accent)" : color(item.user);
+      const meta = el("div", "meta");
+      meta.append(el("b", null, item.user));
+      if (item.user === me) meta.append(el("span", "you", "you"));
+      meta.append(el("time", "num", clock(item.sent)));
+      const body = el("div", "body");
+      body.append(meta, el("p", null, item.text), el("div", "reacts"));
+      row.append(av, body);
+      item.el = row;
+      if (item.reactions) drawReactions(item);
+      return row;
+    }
+
+    function drawStream() {
+      const stream = $("stream");
+      if (rerender) {
+        for (const item of chans[view].log) item.el = null;
+        lastUser = null;
+        const items = chans[view].log.slice(-KEEP);
+        stream.replaceChildren(...items.map(messageRow));
+        if (!items.length) stream.append(el("p", "empty", `No messages in #${view} yet. Say something, or turn up the bot traffic.`));
+        stream.scrollTop = stream.scrollHeight;
+        pinnedTop = stream.scrollTop;
+        rerender = paused = false;
+        pending = [];
+        unseen = 0;
+      } else if (pending.length) {
+        if (paused) {
+          unseen += pending.length;
+        } else {
+          stream.querySelector(".empty")?.remove();
+          const fragment = document.createDocumentFragment();
+          for (const item of pending) fragment.append(messageRow(item));
+          stream.append(fragment);
+          while (stream.childElementCount > KEEP) {
+            const gone = stream.firstElementChild;
+            gone.remove();
+            stream.firstElementChild?.classList.remove("cont");
           }
-          c.state = "closed";
-          updateClients();
-          settle();
+          stream.scrollTop = stream.scrollHeight;
+          pinnedTop = stream.scrollTop;
+        }
+        pending = [];
+      }
+      $("pill").hidden = !paused || !unseen;
+      $("pill").textContent = `${fmt(unseen)} new message${unseen === 1 ? "" : "s"}`;
+    }
+
+    $("stream").addEventListener("scroll", () => {
+      const s = $("stream");
+      const atBottom = s.scrollTop + s.clientHeight >= s.scrollHeight - 40;
+      if (paused) rerender ||= atBottom;
+      else paused = s.scrollTop < pinnedTop - 4;
+    }, { passive: true });
+    $("pill").onclick = () => { rerender = true; };
+
+    function drawTyping() {
+      const now = Date.now(), names = [];
+      for (const [user, until] of chans[view].typing) {
+        if (until < now) chans[view].typing.delete(user);
+        else names.push(user.split(" ")[0]);
+      }
+      const shown = names.slice(-2);
+      $("typing").textContent = !names.length ? "" :
+        names.length > 2 ? `${shown.join(", ")} and ${names.length - 2} more are typing…` :
+        names.length === 2 ? `${shown[0]} and ${shown[1]} are typing…` : `${shown[0]} is typing…`;
+    }
+
+    // Sockets
+
+    function openYou() {
+      return new Promise((ready) => {
+        you = new WebSocket(`${scheme}://${hosts[0]}/ws/demo/${view}/`);
+        you.onmessage = (e) => {
+          const m = JSON.parse(e.data);
+          if (m.hello) { src = m.hello.src; ready(); }
+          else if (m.report) report(m.report, false);
+          else if (m.done) report(m.done, true);
+          else if (m.error) $("burst-result").textContent = m.error;
+          else if (m.kind && m.channel === view) ingest(view, m);
         };
-        c.ws.onmessage = (e) => receive(c, JSON.parse(e.data));
+        you.onclose = () => {
+          $("status").textContent = "Disconnected from the server. Reload to rejoin.";
+          $("composer").querySelector("button").disabled = true;
+          ready();
+        };
       });
     }
 
-    function updateClients() {
-      const open = clients.filter((c) => c.state === "open").length;
-      const closed = clients.filter((c) => c.state === "closed").length;
-      $("s-clients").textContent = open;
-      $("status").textContent = `${open} open` + (closed ? `, ${closed} closed` : "") +
-        ` over ${hosts.join(" + ")}`;
-      $("blast").disabled = connecting || open === 0;
+    function pickChannels() {
+      const k = 1 + Math.floor(Math.random() * 3), picked = [];
+      while (picked.length < k) {
+        const left = CHANNELS.filter((c) => !picked.includes(c));
+        let roll = Math.random() * left.reduce((sum, c) => sum + WEIGHTS[c], 0);
+        picked.push(left.find((c) => (roll -= WEIGHTS[c]) < 0) ?? left[0]);
+      }
+      return picked;
     }
 
-    function blast() {
-      const open = clients.filter((c) => c.state === "open");
-      const members = new Array(roomCount).fill(0);
-      for (const c of open) members[c.room]++;
-      run = { start: Date.now(), last: null, received: 0, members, done: null, expected: null, finished: false,
-              histogram: new Uint32Array(10001) };
-      for (const c of open) c.run = run;
-      $("error").textContent = "";
-      $("blast").disabled = true;
-      open[0].ws.send(JSON.stringify({ blast: {
-        messages: +$("messages").value, rooms: roomCount, size: +$("size").value,
-      } }));
+    // Browsers open one websocket at a time per host and throttle a long queue of pending ones.
+    async function connectMembers(n) {
+      const mine = ++generation;
+      closeMembers();
+      members = Array.from({ length: n }, (_, i) => ({ host: hosts[i % hosts.length], channels: pickChannels(), state: "connecting", run: null }));
+      const list = members;
+      await Promise.all(hosts.map(async (_, h) => {
+        for (let i = h; i < list.length && mine === generation; i += hosts.length) await openMember(list[i]);
+      }));
+      if (mine !== generation) return;
+      run = { start: Date.now(), epochs: new Map(), settled: new Set(), counts: {}, last: 0, delivered: 0, expected: 0, lost: 0, peak: 0 };
+      for (const name of CHANNELS) run.counts[name] = 0;
+      for (const s of members) {
+        if (s.state !== "open") continue;
+        s.run = run;
+        for (const name of s.channels) run.counts[name]++;
+      }
+      $("burst").disabled = false;
     }
 
-    function receive(client, m) {
-      if (m.error) { $("error").textContent = m.error; $("blast").disabled = false; run = null; return; }
-      if (m.done) {
-        if (run) {
-          run.done = m.done;
-          run.expected = m.done.per_room.reduce((sum, sent, room) => sum + sent * run.members[room], 0);
-        }
+    function openMember(s) {
+      return new Promise((settle) => {
+        s.ws = new WebSocket(`${scheme}://${s.host}/ws/demo/${s.channels.join(",")}/`);
+        s.ws.onopen = () => {
+          s.state = "open";
+          for (const name of s.channels) { chans[name].members++; chans[name].rep ??= s; }
+          sideDirty = true;
+          settle();
+        };
+        s.ws.onclose = () => {
+          if (s.state === "open") leave(s);
+          else if (s.state === "connecting") $("status").textContent = "A member socket was refused. Browsers cap open websockets: close other demo tabs.";
+          s.state = "closed";
+          settle();
+        };
+        s.ws.onmessage = (e) => receive(s, JSON.parse(e.data));
+      });
+    }
+
+    function leave(s) {
+      for (const name of s.channels) {
+        chans[name].members--;
+        if (chans[name].rep === s) chans[name].rep = members.find((o) => o !== s && o.state === "open" && o.channels.includes(name)) ?? null;
+      }
+      sideDirty = true;
+    }
+
+    function closeMembers() {
+      run = null;
+      $("burst").disabled = true;
+      for (const s of members) {
+        if (s.state === "open") leave(s);
+        s.state = "closed";
+        s.ws?.close();
+      }
+      members = [];
+    }
+
+    function receive(s, m) {
+      if (m.hello) return;
+      const now = Date.now(), latency = Math.max(0, now - m.sent);
+      const bucket = Math.floor(now / BUCKET_MS), i = bucket % BUCKETS;
+      if (stamps[i] !== bucket) { stamps[i] = bucket; buckets[i] = 0; }
+      buckets[i]++;
+      ringLatency[ringNext] = latency; ringAt[ringNext] = now; ringNext = (ringNext + 1) % RING;
+      if (run && s.run === run && m.src === src && m.epoch !== undefined && m.sent >= run.start && !run.settled.has(m.epoch)) {
+        let epoch = run.epochs.get(m.epoch);
+        if (!epoch) run.epochs.set(m.epoch, epoch = { delivered: 0, expected: null, reportAt: 0, last: 0, latencies: [], burst: null });
+        epoch.delivered++;
+        epoch.last = run.last = now;
+        epoch.latencies.push(latency);
+        run.delivered++;
+      }
+      if (chans[m.channel].rep === s && m.channel !== view) ingest(m.channel, m);
+    }
+
+    function report(r, burst) {
+      if (!burst) sentRate = Object.values(r.sent).reduce((a, b) => a + b, 0);
+      if (!run) return;
+      let epoch = run.epochs.get(r.epoch);
+      if (r.start < run.start) {
+        if (epoch) run.delivered -= epoch.delivered;
+        run.epochs.delete(r.epoch);
+        run.settled.add(r.epoch);
         return;
       }
-      const now = Date.now(), latency = Math.max(0, now - m.sent);
-      client.flash = 1;
-      const bucket = Math.floor(now / BUCKET_MS), i = bucket % BUCKETS;
-      if (stamps[i] !== bucket) { stamps[i] = bucket; counts[i] = 0; }
-      counts[i]++;
-      ringLatency[ringNext] = latency; ringAt[ringNext] = now; ringNext = (ringNext + 1) % RING;
-      if (run && !run.finished && client.run === run) {
-        run.received++;
-        run.last = now;
-        run.histogram[Math.min(10000, Math.round(latency))]++;
+      if (!epoch) run.epochs.set(r.epoch, epoch = { delivered: 0, expected: null, reportAt: 0, last: 0, latencies: [], burst: null });
+      epoch.expected = Object.entries(r.sent).reduce((sum, [name, n]) => sum + n * (run.counts[name] ?? 0), 0);
+      epoch.reportAt = Date.now();
+      epoch.burst = burst ? r : null;
+      run.expected += epoch.expected;
+    }
+
+    function settleEpochs(now) {
+      for (const [id, epoch] of run.epochs) {
+        if (epoch.expected === null) continue;
+        if (epoch.delivered < epoch.expected && now - Math.max(epoch.reportAt, run.last) < SETTLE_MS) continue;
+        const lost = Math.max(0, epoch.expected - epoch.delivered);
+        run.lost += lost;
+        run.epochs.delete(id);
+        run.settled.add(id);
+        if (epoch.burst) showBurst(epoch, lost);
       }
     }
 
@@ -180,8 +517,21 @@
       return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : NaN;
     }
 
-    const fmt = (n) => Number.isFinite(n) ? Math.round(n).toLocaleString("en") : "–";
-    const ms = (n) => Number.isFinite(n) ? (n < 10 ? n.toFixed(1) : fmt(n)) + " ms" : "–";
+    function showBurst(epoch, lost) {
+      const r = epoch.burst, sent = Object.values(r.sent).reduce((a, b) => a + b, 0);
+      const seconds = Math.max(1, epoch.last - r.start) / 1000;
+      const sorted = Float64Array.from(epoch.latencies).sort();
+      $("burst-result").innerHTML = "";
+      $("burst-result").append(
+        `${fmt(sent)} messages, ${fmt(epoch.delivered)} deliveries in ${seconds.toFixed(2)} s: `,
+        el("b", null, `${fmt(epoch.delivered / seconds)}/s`),
+        `, p50 ${ms(percentile(sorted, 0.5))}, p99 ${ms(percentile(sorted, 0.99))}, `,
+        el("b", lost ? "bad" : "good", `${fmt(lost)} lost`),
+      );
+      $("burst").disabled = !run;
+    }
+
+    // Live panel
 
     function setCanvas(canvas) {
       const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
@@ -192,122 +542,130 @@
       return [ctx, w, h];
     }
 
-    function drawDots(dt) {
-      const [ctx, w, h] = setCanvas($("dots"));
-      const n = clients.length;
-      if (!n) return;
-      const cols = Math.ceil(Math.sqrt(n * w / h)), rows = Math.ceil(n / cols);
-      const cell = Math.min(w / cols, h / rows), r = cell * 0.36;
-      const decay = Math.exp(-dt / 180);
-      clients.forEach((c, i) => {
-        const x = (i % cols + 0.5) * cell, y = (Math.floor(i / cols) + 0.5) * cell;
-        ctx.beginPath();
-        ctx.arc(x, y, r * (1 + 0.25 * c.flash), 0, 2 * Math.PI);
-        if (c.state === "open") {
-          const t = c.flash;
-          ctx.fillStyle = `rgb(${230 - 106 * t}, ${227 - 135 * t}, ${236 - 45 * t})`;
-          ctx.fill();
-        } else {
-          ctx.strokeStyle = c.state === "closed" ? "#e3b5b1" : "#ddd";
-          ctx.stroke();
-        }
-        c.flash *= decay;
-      });
-    }
-
-    function drawChart(now) {
-      const [ctx, w, h] = setCanvas($("chart"));
-      const current = Math.floor(now / BUCKET_MS);
-      const values = [];
-      for (let b = current - BUCKETS; b < current; b++) {
+    function drawSpark(now) {
+      const current = Math.floor(now / BUCKET_MS), values = [];
+      for (let b = current - SPARK; b < current; b++) {
         const i = b % BUCKETS;
-        values.push(stamps[i] === b ? counts[i] * 1000 / BUCKET_MS : 0);
+        values.push(stamps[i] === b ? buckets[i] * 1000 / BUCKET_MS : 0);
       }
-      const peak = Math.max(...values);
-      const step = 10 ** Math.floor(Math.log10(Math.max(peak, 10)));
-      const top = Math.ceil(Math.max(peak, 10) / step) * step;
-      const left = 52, bottom = h - 18;
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.fillStyle = "#999";
-      ctx.strokeStyle = "#eee";
-      for (const f of [0, 0.5, 1]) {
-        const y = bottom - f * (bottom - 6);
-        ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(w, y); ctx.stroke();
-        ctx.fillText(fmt(top * f), 0, y + 4);
-      }
-      ctx.fillText("−10 s", left, h - 2);
-      ctx.fillText("now", w - 22, h - 2);
-      const x = (k) => left + (k / (values.length - 1)) * (w - left);
-      const y = (v) => bottom - (v / top) * (bottom - 6);
+      const [ctx, w, h] = setCanvas($("spark"));
+      const top = Math.max(100, ...values) * 1.1;
+      const x = (k) => (k / (values.length - 1)) * w, y = (v) => h - 1 - (v / top) * (h - 6);
+      ctx.strokeStyle = "#eeebf3";
+      ctx.beginPath(); ctx.moveTo(0, h - 0.5); ctx.lineTo(w, h - 0.5); ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(x(0), bottom);
+      ctx.moveTo(0, h);
       values.forEach((v, k) => ctx.lineTo(x(k), y(v)));
-      ctx.lineTo(x(values.length - 1), bottom);
-      ctx.fillStyle = "rgba(124, 92, 191, 0.15)";
+      ctx.lineTo(w, h);
+      const fill = ctx.createLinearGradient(0, 0, 0, h);
+      fill.addColorStop(0, "rgba(124, 92, 191, 0.28)");
+      fill.addColorStop(1, "rgba(124, 92, 191, 0.02)");
+      ctx.fillStyle = fill;
       ctx.fill();
       ctx.beginPath();
       values.forEach((v, k) => (k ? ctx.lineTo(x(k), y(v)) : ctx.moveTo(x(k), y(v))));
       ctx.strokeStyle = "#7c5cbf";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.75;
+      ctx.lineJoin = "round";
       ctx.stroke();
       ctx.lineWidth = 1;
-      return peak;
     }
 
-    function histogramPercentile(histogram, total, p) {
-      let seen = 0;
-      for (let i = 0; i < histogram.length; i++) if ((seen += histogram[i]) > p * total) return i;
-      return NaN;
-    }
-
-    let lastFrame = performance.now(), lastStats = 0, peakRate = 0;
-    function frame(t) {
-      const now = Date.now();
-      drawDots(t - lastFrame);
-      lastFrame = t;
-      const rate = drawChart(now);
-      if (run && !run.finished) peakRate = Math.max(peakRate, rate);
-      if (run && run.done && !run.finished &&
-          (run.received >= run.expected || now - (run.last ?? run.start) > SETTLE_MS)) {
-        run.finished = true;
-        $("blast").disabled = false;
+    function drawStats(now) {
+      const current = Math.floor(now / BUCKET_MS);
+      let rate = 0;
+      for (let b = current - 4; b < current; b++) if (stamps[b % BUCKETS] === b) rate += buckets[b % BUCKETS];
+      $("rate").textContent = fmt(rate);
+      if (run) run.peak = Math.max(run.peak, rate);
+      $("peak").textContent = fmt(run?.peak ?? 0);
+      $("sent").textContent = fmt(RATES[$("traffic").value] ? sentRate : 0);
+      const recent = [];
+      for (let i = 0; i < RING; i++) if (ringAt[i] > now - 5000) recent.push(ringLatency[i]);
+      recent.sort((a, b) => a - b);
+      $("p50").textContent = ms(percentile(recent, 0.5));
+      $("p99").textContent = ms(percentile(recent, 0.99));
+      if (run) {
+        settleEpochs(now);
+        let inflight = 0, unreported = 0;
+        for (const epoch of run.epochs.values()) {
+          if (epoch.expected === null) unreported += epoch.delivered;
+          else inflight += Math.max(0, epoch.expected - epoch.delivered);
+        }
+        $("inflight").textContent = fmt(inflight);
+        $("delivered").textContent = fmt(run.delivered - unreported);
+        $("expected").textContent = fmt(run.expected);
+        $("lost").textContent = fmt(run.lost);
+        $("lost").className = run.lost ? "bad" : "good";
+        $("hint").hidden = !(inflight > 0 && percentile(recent, 0.5) > 1000);
       }
-      if (t - lastStats > 100) {
+      const rows = hosts.map((host) => {
+        const mine = members.filter((s) => s.host === host);
+        const open = mine.filter((s) => s.state === "open").length;
+        const row = el("div", "server");
+        const bar = el("div", "bar"), fill = el("i");
+        fill.style.width = `${mine.length ? (open / mine.length) * 100 : 0}%`;
+        bar.append(fill);
+        row.append(el("span", null, host), el("span", "num", `${fmt(open)} of ${fmt(mine.length)} open`), bar);
+        return row;
+      });
+      $("servers").replaceChildren(...rows);
+      drawTyping();
+    }
+
+    let lastStats = 0;
+    function frame(t) {
+      drawStream();
+      if (sideDirty) drawSide();
+      if (t - lastStats > 250) {
         lastStats = t;
-        const recent = [];
-        for (let i = 0; i < RING; i++) if (ringAt[i] > now - 2000) recent.push(ringLatency[i]);
-        recent.sort((a, b) => a - b);
-        $("s-p50").textContent = ms(percentile(recent, 0.5));
-        $("s-p99").textContent = ms(percentile(recent, 0.99));
-        if (run) showRun(run);
+        const now = Date.now();
+        drawStats(now);
+        drawSpark(now);
       }
       requestAnimationFrame(frame);
     }
 
-    function showRun(run) {
-      $("s-sent").textContent = run.done ? fmt(run.done.sent) : "sending…";
-      $("s-expected").textContent = run.done ? fmt(run.expected) : "–";
-      $("s-received").textContent = fmt(run.received);
-      const lost = run.finished ? run.expected - run.received : NaN;
-      $("s-lost").textContent = run.finished ? fmt(lost) : "–";
-      $("s-lost").className = run.finished ? (lost ? "bad" : "good") : "";
-      $("s-received").className = run.finished && !lost ? "good" : "";
-      const duration = (run.last ?? Date.now()) - run.start;
-      $("s-duration").textContent = run.last ? ms(duration) : "–";
-      $("s-send").textContent = run.done ? ms(run.done.elapsed) : "–";
-      $("s-rate").textContent = fmt(peakRate);
-      if (run.finished && run.received) {
-        const p50 = histogramPercentile(run.histogram, run.received, 0.5);
-        const p99 = histogramPercentile(run.histogram, run.received, 0.99);
-        $("status").textContent = `Blast: ${fmt(run.received / duration * 1000)} deliveries/s, ` +
-          `latency p50 ${ms(p50)}, p99 ${ms(p99)}`;
-      }
+    // Controls
+
+    function showControls() {
+      const rate = RATES[$("traffic").value];
+      $("traffic-out").textContent = rate ? `${fmt(rate)} messages/s` : "Off";
+      $("members-out").textContent = `${$("members").value} sockets`;
     }
 
-    $("connect").onclick = connect;
-    addEventListener("pagehide", disconnect);
-    $("blast").onclick = () => { peakRate = 0; blast(); };
+    function sendTraffic() {
+      showControls();
+      you?.readyState === WebSocket.OPEN && you.send(JSON.stringify({ traffic: RATES[$("traffic").value] }));
+    }
+
+    $("traffic").oninput = sendTraffic;
+    $("members").oninput = showControls;
+    $("members").onchange = () => connectMembers(+$("members").value);
+    $("burst").onclick = () => {
+      $("burst").disabled = true;
+      $("burst-result").textContent = `Sending ${fmt(BURST)} messages…`;
+      you.send(JSON.stringify({ burst: BURST }));
+    };
+    $("text").oninput = () => { $("composer").querySelector("button").disabled = !$("text").value.trim() || you?.readyState !== WebSocket.OPEN; };
+    $("composer").onsubmit = (e) => {
+      e.preventDefault();
+      const text = $("text").value.trim();
+      if (!text || you?.readyState !== WebSocket.OPEN) return;
+      you.send(JSON.stringify({ post: { channel: view, user: me, text } }));
+      $("text").value = "";
+      $("text").oninput();
+      rerender ||= paused;
+    };
+    addEventListener("pagehide", () => { generation++; closeMembers(); you?.close(); });
+
+    $("topic").textContent = TOPICS[view];
+    showControls();
     requestAnimationFrame(frame);
+    (async () => {
+      await openYou();
+      sendTraffic();
+      await connectMembers(+$("members").value);
+    })();
   </script>
 </body>
 </html>

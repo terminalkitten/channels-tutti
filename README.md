@@ -34,7 +34,7 @@ Static binaries for Linux (musl) and macOS are attached to each
 ```sh
 just testproject            # broker + chat demo at http://127.0.0.1:8000/chat/lobby/
 just testproject daphne     # the same on Daphne; also granian
-# then open http://127.0.0.1:8000/demo/?peer=8001 for the realtime performance demo
+# then open http://127.0.0.1:8000/demo/?peer=8001 for a live chat at scale, with Tutti's numbers
 ```
 
 ## Configure
