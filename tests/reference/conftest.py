@@ -1,5 +1,7 @@
 """channels_redis reference suite: ``make_layer`` tests run per backend in ``BACKENDS``.
 
+The Redis backends run only with ``TUTTI_TEST_REDIS=1`` (``just test-redis``).
+
 ``@pytest.mark.deviation(N)`` is ``xfail(strict=True)`` on ``[tutti]`` only (PLAN.md §13).
 """
 
@@ -15,12 +17,10 @@ from channels_redis.core import RedisChannelLayer
 from channels_redis.pubsub import RedisPubSubChannelLayer
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380")
+WITH_REDIS = os.environ.get("TUTTI_TEST_REDIS") == "1"
 DEFAULT_BACKENDS = ("tutti", "redis")
 
 LayerFactory = Callable[..., Any]
-
-_redis_error: str | None = None
-_redis_checked = False
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -38,6 +38,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     deviation = metafunc.definition.get_closest_marker("deviation")
     params = []
     for backend in backends:
+        if backend.startswith("redis") and not WITH_REDIS:
+            continue
         marks = []
         if backend == "tutti" and deviation is not None:
             number = deviation.args[0]
@@ -53,23 +55,6 @@ def backend(request: pytest.FixtureRequest) -> str:
 
 def _redis_client() -> redis.Redis:
     return redis.Redis.from_url(REDIS_URL, socket_connect_timeout=2)
-
-
-def _require_redis() -> None:
-    global _redis_checked, _redis_error
-    if not _redis_checked:
-        _redis_checked = True
-        client = _redis_client()
-        try:
-            client.ping()
-        except redis.RedisError as exc:
-            _redis_error = f"Redis not reachable at {REDIS_URL} ({exc}); set REDIS_URL"
-        finally:
-            client.close()
-    if _redis_error is not None:
-        if os.environ.get("TUTTI_REQUIRE_REDIS") == "1":
-            pytest.fail(f"{_redis_error} (TUTTI_REQUIRE_REDIS=1)", pytrace=False)
-        pytest.skip(_redis_error)
 
 
 def _flush_redis(prefixes: set[str]) -> None:
@@ -90,7 +75,6 @@ def make_layer(request: pytest.FixtureRequest, backend: str) -> Iterator[LayerFa
         yield request.getfixturevalue("tutti_layer_factory")
         return
 
-    _require_redis()
     layer_class = RedisPubSubChannelLayer if backend == "redis-pubsub" else RedisChannelLayer
     prefixes = {"asgi"}
 

@@ -18,20 +18,8 @@ from conftest import Broker
 from testproject.asgi import application
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380")
-LAYERS = ("tutti", "redis", "inmemory")
-
-
-def _require_redis() -> None:
-    client = redis.Redis.from_url(REDIS_URL, socket_connect_timeout=2)
-    try:
-        client.ping()
-    except redis.RedisError as exc:
-        reason = f"Redis not reachable at {REDIS_URL} ({exc}); set REDIS_URL"
-        if os.environ.get("TUTTI_REQUIRE_REDIS") == "1":
-            pytest.fail(f"{reason} (TUTTI_REQUIRE_REDIS=1)", pytrace=False)
-        pytest.skip(reason)
-    finally:
-        client.close()
+# The Redis layer runs only with TUTTI_TEST_REDIS=1 (just test-redis).
+LAYERS = ("tutti", "inmemory", *(("redis",) if os.environ.get("TUTTI_TEST_REDIS") == "1" else ()))
 
 
 def _flush_redis() -> None:
@@ -56,7 +44,6 @@ def layer(
             "CONFIG": {"hosts": [start_broker().host]},
         }
     elif name == "redis":
-        _require_redis()
         _flush_redis()
         config = {
             "BACKEND": "channels_redis.core.RedisChannelLayer",

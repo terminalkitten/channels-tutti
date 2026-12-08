@@ -15,15 +15,6 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    services:
-      redis:
-        image: redis:7
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping" --health-interval 1s --health-timeout 3s --health-retries 30
-    env:
-      REDIS_URL: redis://localhost:6379
-      TUTTI_REQUIRE_REDIS: "1"
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:

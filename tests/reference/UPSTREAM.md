@@ -19,9 +19,9 @@ both Tutti and channels_redis.
   with the same settings (capacity, expiry, group_expiry, channel_capacity, prefix: deviation #3).
   Upstream's `channel_layer` fixtures stay, built on `make_layer`. Replacing the construction
   this way doesn't count as an adaptation.
-- `[redis]` uses `REDIS_URL` (default `redis://localhost:6380`). Keys under the layer prefixes are
-  deleted before and after each test. An unreachable Redis skips `[redis]`, or fails it with
-  `TUTTI_REQUIRE_REDIS=1`.
+- `[redis]` runs only with `TUTTI_TEST_REDIS=1` (`just test-redis`), locally, not in CI. It uses
+  `REDIS_URL` (default `redis://localhost:6380`, see `just redis`). Keys under the layer prefixes
+  are deleted before and after each test.
 - `@pytest.mark.asyncio` is dropped (asyncio_mode=auto). `async_timeout.timeout` is
   `asyncio.timeout` on Python 3.11+. `ChannelFull` comes from `channels.exceptions` (the class
   channels_redis re-exports). Ruff `noqa` comments keep two upstream constructs as they are.
