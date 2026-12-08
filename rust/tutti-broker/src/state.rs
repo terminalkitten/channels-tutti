@@ -323,20 +323,73 @@ impl FanOut {
     fn is_fresh(&self, now: Instant) -> bool {
         self.until.is_none_or(|until| until > now)
     }
+
+    fn add(&mut self, channel: Arc<str>) {
+        let Some((proc_key, local_id)) = split_specific(&channel) else {
+            return self.normal.push(channel);
+        };
+        let at = channel.len() - local_id.len();
+        let id = LocalId {
+            channel: channel.clone(),
+            at,
+        };
+        match self.by_proc.iter_mut().find(|(p, _)| p == proc_key) {
+            Some((_, ids)) => ids.push(id),
+            None => self.by_proc.push((proc_key.to_owned(), vec![id])),
+        }
+    }
+
+    /// False if `channel` isn't in the snapshot.
+    fn remove(&mut self, channel: &str) -> bool {
+        let Some((proc_key, _)) = split_specific(channel) else {
+            let Some(i) = self.normal.iter().position(|c| &**c == channel) else {
+                return false;
+            };
+            self.normal.swap_remove(i);
+            return true;
+        };
+        let Some(p) = self.by_proc.iter().position(|(p, _)| p == proc_key) else {
+            return false;
+        };
+        let ids = &mut self.by_proc[p].1;
+        let Some(i) = ids.iter().position(|id| &*id.channel == channel) else {
+            return false;
+        };
+        ids.swap_remove(i);
+        if ids.is_empty() {
+            self.by_proc.swap_remove(p);
+        }
+        true
+    }
 }
 
 impl Group {
     fn insert(&mut self, channel: &str, expires: Instant) {
         if let Some(e) = self.members.get_mut(channel) {
             *e = expires;
+            return;
+        }
+        let channel: Arc<str> = channel.into();
+        self.members.insert(channel.clone(), expires);
+        // Patch the snapshot in place unless a GROUP_SEND still holds it.
+        if let Some(f) = self.fan_out.as_mut().and_then(Arc::get_mut) {
+            f.until = Some(f.until.map_or(expires, |u| u.min(expires)));
+            f.add(channel);
         } else {
-            self.members.insert(channel.into(), expires);
             self.fan_out = None;
         }
     }
 
     fn remove(&mut self, channel: &str) {
-        if self.members.remove(channel).is_some() {
+        if self.members.remove(channel).is_none() {
+            return;
+        }
+        if !self
+            .fan_out
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .is_some_and(|f| f.remove(channel))
+        {
             self.fan_out = None;
         }
     }
