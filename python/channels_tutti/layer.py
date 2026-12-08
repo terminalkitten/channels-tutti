@@ -87,6 +87,9 @@ class TuttiLayer(BaseChannelLayer):
         if "!" in channel:
             assert self._client.owns(channel), "Wrong client prefix"  # noqa: S101
         wire = self._wire(channel)
+        message = self._client.receive_now(wire)
+        if message is not None:
+            return message
         future = self._client.receive(wire)
         try:
             return await future

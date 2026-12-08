@@ -344,6 +344,20 @@ impl Client {
         })
     }
 
+    /// The next message already queued for `channel`, or `None`. No future and no
+    /// runtime thread: the layer tries this before `receive`.
+    fn receive_now<'py>(
+        &self,
+        py: Python<'py>,
+        channel: &str,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        check_channel(channel)?;
+        self.core()
+            .try_receive_now(channel)
+            .map(|payload| convert::decode(py, &payload))
+            .transpose()
+    }
+
     /// Not `future_into_py`: if the awaiting task is cancelled after the message left
     /// the broker but before Python saw it, `future_into_py` drops the result. Here the
     /// message goes back to the front of its channel instead.

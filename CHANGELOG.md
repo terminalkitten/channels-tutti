@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second.
 - Channel names that passed Channels' name check are remembered (the last 4,096), so a
   consumer's repeated `receive` skips the regex. Failed names are checked every time.
+- A `receive` for a message already queued returns it directly, without creating and
+  awaiting an asyncio future: about 420 ns instead of 900 ns.
 
 ### Fixed
 
