@@ -155,7 +155,7 @@ impl Lander {
 }
 
 thread_local! {
-    // ponytail: one loop per thread; a thread alternating loops just batches less.
+    // One loop per thread; a thread alternating loops just batches less.
     static LANDER: std::cell::RefCell<Option<Arc<Lander>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -287,7 +287,7 @@ impl Client {
         heartbeat_ms: Option<u32>,
         worker_threads: Option<usize>,
     ) -> PyResult<Self> {
-        // ponytail: first host only; sharding across brokers is a later design (plan Phase 7).
+        // First host only; sharding across brokers is a later design (plan Phase 7).
         let host = hosts
             .into_iter()
             .next()

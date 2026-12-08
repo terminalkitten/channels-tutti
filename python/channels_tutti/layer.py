@@ -15,12 +15,9 @@ _BROKER_DEFAULTS = {"capacity": 100, "channel_capacity": None, "group_expiry": 8
 
 
 class TuttiLayer(BaseChannelLayer):
-    """Channel layer backed by a Tutti broker, a drop-in for channels_redis' RedisChannelLayer.
+    """Drop-in for channels_redis' RedisChannelLayer, backed by a Tutti broker.
 
-    ``group_expiry``, ``capacity`` and ``channel_capacity`` are enforced by the broker for
-    normal channels and groups, so set them there too (``--group-expiry``,
-    ``--default-capacity``, ``--capacity``). ``capacity`` also bounds this process's
-    specific channels, which drop their oldest message when full, as channels_redis does.
+    The broker enforces ``group_expiry``, ``capacity`` and ``channel_capacity``; set them there.
     """
 
     extensions = ["groups", "flush"]  # noqa: RUF012 (same as BaseChannelLayer)
@@ -85,8 +82,7 @@ class TuttiLayer(BaseChannelLayer):
         try:
             return await future
         except asyncio.CancelledError:
-            # The task was cancelled after the message arrived but before it resumed:
-            # asyncio drops the future's result, so keep the message for the next receive.
+            # Cancelled after the message landed: put it back for the next receive.
             if future.done() and not future.cancelled() and future.exception() is None:
                 self._client.put_back(wire, future.result())
             raise
@@ -112,20 +108,12 @@ class TuttiLayer(BaseChannelLayer):
         await self._client.flush()
 
     async def close(self) -> None:
-        """Closes this process's broker connection. The next call reconnects.
-
-        The new connection has a new process key: specific channels named before
-        ``close()`` no longer route here.
-        """
+        """Closes the broker connection. The reconnect gets a new process key, so older
+        specific channels stop routing here."""
         await self._client.close()
 
     async def close_pools(self) -> None:
-        """No-op, for code written against channels_redis.
-
-        channels_redis keeps one connection pool per event loop and this releases the
-        current loop's pools, keeping the layer's identity and buffered messages. Tutti has
-        one connection per process that every event loop shares, so there's nothing to do.
-        """
+        """No-op: Tutti shares one connection per process, channels_redis pools per loop."""
 
     def stats(self) -> dict[str, Any]:
         return self._client.stats()

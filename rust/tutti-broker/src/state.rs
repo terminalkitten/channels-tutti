@@ -353,7 +353,7 @@ impl State {
             if waiter.conn.push(frame) {
                 return Ok(());
             }
-            // ponytail: a waiter whose outbound queue is full loses its RECV (it hangs until
+            // A waiter whose outbound queue is full loses its RECV (it hangs until
             // cancelled); close slow consumers instead if this shows up in practice.
             self.metrics
                 .dropped_slow_consumer
@@ -452,7 +452,7 @@ impl State {
             return;
         };
         members.retain(|_, expires| *expires > now);
-        // ponytail: fans out under the group's shard read lock, so the member names need
+        // Fans out under the group's shard read lock, so the member names need
         // no copies; GROUP_ADD/DISCARD on that shard wait for it.
         let members = members.downgrade();
         let mut by_proc: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -528,7 +528,7 @@ impl State {
             return;
         }
         let Entry::Occupied(mut grace) = self.grace.entry(proc_key.to_owned()) else {
-            // ponytail: no buffer (grace off, or the process already came back and took
+            // No buffer (grace off, or the process already came back and took
             // it): hand them to the new connection, behind what it already got.
             if let Some(conn) = self.procs.get(proc_key) {
                 for (local_ids, payload) in delivers {
@@ -558,7 +558,7 @@ impl State {
 
     fn push_deliver<S: AsRef<str>>(&self, conn: &Conn, local_ids: &[S], payload: &[u8]) {
         let proc_key = conn.proc_key.as_str();
-        // ponytail: encodes (copies) the payload once per process; write header and
+        // Encodes (copies) the payload once per process; write header and
         // payload as separate Bytes if profiling shows it (Phase 6).
         if !conn.push(|| encode_deliver(local_ids, payload)) {
             let n = self
@@ -606,7 +606,7 @@ impl State {
     }
 
     /// Drops expired messages and memberships, and empty queues and groups.
-    // ponytail: walks every entry each tick; bound the work per tick if maps get huge.
+    // Walks every entry each tick; bound the work per tick if maps get huge.
     pub fn sweep(&self) {
         self.sweep_at(Instant::now());
     }

@@ -270,7 +270,7 @@ fn bind_unix(path: PathBuf, mode: u32) -> io::Result<Listener> {
         Err(e) => return Err(e),
     }
     let listener = UnixListener::bind(&path)?;
-    // ponytail: the socket exists with umask permissions until this chmod; bind inside a
+    // The socket exists with umask permissions until this chmod; bind inside a
     // private directory if that window matters (Phase 5).
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
     tracing::info!(path = %path.display(), mode = format!("{mode:o}"), "listening (unix)");

@@ -287,7 +287,7 @@ where
                 return Some(goodbye::BAD_FRAME);
             }
         };
-        // ponytail: waits for outbound room, so a client that stops reading stalls its own
+        // Waits for outbound room, so a client that stops reading stalls its own
         // reader until it disconnects; heartbeat timeouts don't fire meanwhile.
         if let Some(reply) = reply {
             if !conn.send(encode(&reply)).await {

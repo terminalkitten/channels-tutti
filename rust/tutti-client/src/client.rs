@@ -591,7 +591,7 @@ impl Drop for PendingGuard<'_> {
             req_id: self.req_id,
         });
         if c.out.try_send((self.generation, cancel)).is_err() {
-            // ponytail: outbound full or closed; the waiter stays at the broker and its
+            // Outbound full or closed; the waiter stays at the broker and its
             // result, if any, still lands in `returned` via `cancelled`.
         }
     }
@@ -766,7 +766,7 @@ impl Link<'_> {
                 max_frame_length,
                 heartbeat_ms,
             }) => (server_id, max_frame_length, heartbeat_ms),
-            // ponytail: on `proc_key_in_use` we keep our key and retry: the broker drops
+            // On `proc_key_in_use` we keep our key and retry: the broker drops
             // the old connection within 3 heartbeats, and a new key would orphan every
             // specific channel this process has handed out.
             Ok(Frame::Goodbye { reason }) => {
