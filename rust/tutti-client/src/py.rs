@@ -24,28 +24,21 @@ use tutti_protocol::ErrorCode;
 
 use crate::client::{self, Error};
 use crate::convert;
-use crate::runtime::{self, ProcRuntime};
+use crate::runtime::{self, PerProcess, ProcRuntime};
 
 #[pyclass(module = "channels_tutti.core", frozen)]
 pub struct Client {
     cfg: client::Config,
-    core: Mutex<Option<(u32, Arc<client::Client>)>>,
+    core: PerProcess<Arc<client::Client>>,
 }
 
 impl Client {
     fn core(&self) -> Arc<client::Client> {
-        let pid = std::process::id();
-        let mut slot = self.core.lock().unwrap_or_else(PoisonError::into_inner);
-        match slot.as_ref() {
-            Some((owner, core)) if *owner == pid => core.clone(),
-            _ => {
-                let handle = runtime::handle();
-                let _in_runtime = handle.enter();
-                let core = client::Client::start(self.cfg.clone());
-                *slot = Some((pid, core.clone()));
-                core
-            }
-        }
+        self.core.get_or_init(|| {
+            let handle = runtime::handle();
+            let _in_runtime = handle.enter();
+            client::Client::start(self.cfg.clone())
+        })
     }
 }
 
@@ -455,7 +448,7 @@ impl Client {
                 heartbeat_ms,
                 tls: tls.map(tls_config).transpose()?,
             },
-            core: Mutex::new(None),
+            core: PerProcess::new(),
         })
     }
 
@@ -498,15 +491,19 @@ impl Client {
     }
 
     /// The next message already queued for `channel`, or `None`. No future and no
-    /// runtime thread: the layer tries this before `receive`.
+    /// runtime thread: the layer tries this before `receive`. Raises `ValueError` for a
+    /// specific channel of another process.
     fn receive_now<'py>(
         &self,
         py: Python<'py>,
         channel: &str,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         check_channel(channel)?;
-        self.core()
-            .try_receive_now(channel)
+        let core = self.core();
+        if channel.contains('!') && !core.owns(channel) {
+            return Err(PyValueError::new_err("Wrong client prefix"));
+        }
+        core.try_receive_now(channel)
             .map(|payload| convert::decode(py, &payload))
             .transpose()
     }
@@ -593,12 +590,7 @@ impl Client {
     /// Closes this process's connection. The next call opens a new one, with a new
     /// process key: specific channels named before `close()` no longer route here.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let core = self
-            .core
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((_, core)) = core {
+        if let Some(core) = self.core.take() {
             core.close();
         }
         future_into_py::<ProcRuntime, _, _>(py, async move { Ok(()) })

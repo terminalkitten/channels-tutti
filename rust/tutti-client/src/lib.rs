@@ -29,4 +29,11 @@ mod core_module {
 
     #[pymodule_export]
     const PROTOCOL_VERSION: u16 = tutti_protocol::PROTOCOL_VERSION;
+
+    #[pymodule_init]
+    fn init(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+        // Watch forks from import on, before any thread could be mid-registration.
+        crate::runtime::forks();
+        Ok(())
+    }
 }

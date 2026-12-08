@@ -6,19 +6,85 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 
+use arc_swap::ArcSwapOption;
 use pyo3_async_runtimes::generic::{ContextExt, JoinError, Runtime as GenericRuntime};
 use pyo3_async_runtimes::TaskLocals;
 use tokio::runtime::{Builder, Handle, Runtime};
 
-struct ProcessRuntime {
-    pid: u32,
-    handle: Handle,
+static FORKS: AtomicU64 = AtomicU64::new(0);
+
+/// Counts forks (in a `pthread_atfork` child handler): no getpid per call.
+pub fn forks() -> u64 {
+    #[cfg(unix)]
+    {
+        static WATCH: std::sync::Once = std::sync::Once::new();
+        WATCH.call_once(|| {
+            extern "C" fn child() {
+                FORKS.fetch_add(1, Ordering::Relaxed);
+            }
+            // SAFETY: the handler only bumps an atomic, which is async-signal-safe.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::pthread_atfork(None, None, Some(child));
+            }
+        });
+    }
+    FORKS.load(Ordering::Relaxed)
 }
 
-static RUNTIME: Mutex<Option<ProcessRuntime>> = Mutex::new(None);
+/// A value of this process, rebuilt after a fork; reads take no lock.
+pub struct PerProcess<T> {
+    slot: ArcSwapOption<(u64, T)>,
+    init: Mutex<()>,
+}
+
+impl<T: Clone> PerProcess<T> {
+    pub const fn new() -> Self {
+        Self {
+            slot: ArcSwapOption::const_empty(),
+            init: Mutex::new(()),
+        }
+    }
+
+    fn current(&self, generation: u64) -> Option<T> {
+        let slot = self.slot.load();
+        slot.as_ref()
+            .filter(|s| s.0 == generation)
+            .map(|s| s.1.clone())
+    }
+
+    pub fn get_or_init(&self, init: impl FnOnce() -> T) -> T {
+        let generation = forks();
+        if let Some(value) = self.current(generation) {
+            return value;
+        }
+        let _init = self.init.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = self.current(generation) {
+            return value;
+        }
+        let value = init();
+        self.slot.store(Some(Arc::new((generation, value.clone()))));
+        value
+    }
+
+    /// Takes the value, whichever process it belongs to.
+    pub fn take(&self) -> Option<T> {
+        let _init = self.init.lock().unwrap_or_else(PoisonError::into_inner);
+        self.slot.swap(None).map(|s| s.1.clone())
+    }
+}
+
+impl<T: Clone> Default for PerProcess<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static RUNTIME: PerProcess<Handle> = PerProcess::new();
 static WORKER_THREADS: OnceLock<usize> = OnceLock::new();
 
 /// Sets the worker thread count. Only the first call counts, and only before first use.
@@ -28,27 +94,20 @@ pub fn set_worker_threads(n: usize) {
 
 /// The runtime of the current process, created on first use and after a fork.
 pub fn handle() -> Handle {
-    let mut slot = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let pid = std::process::id();
-    if let Some(rt) = slot.as_ref().filter(|rt| rt.pid == pid) {
-        return rt.handle.clone();
-    }
-    let threads = *WORKER_THREADS
-        .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)));
-    let runtime: Runtime = Builder::new_multi_thread()
-        .worker_threads(threads)
-        .thread_name("tutti")
-        .enable_all()
-        .build()
-        .expect("can't start the tokio runtime");
-    // Leaked on purpose: one per process, and a runtime inherited across fork() must
-    // never be dropped (its threads don't exist in the child).
-    let runtime: &'static Runtime = Box::leak(Box::new(runtime));
-    *slot = Some(ProcessRuntime {
-        pid,
-        handle: runtime.handle().clone(),
-    });
-    runtime.handle().clone()
+    RUNTIME.get_or_init(|| {
+        let threads = *WORKER_THREADS
+            .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)));
+        let runtime: Runtime = Builder::new_multi_thread()
+            .worker_threads(threads)
+            .thread_name("tutti")
+            .enable_all()
+            .build()
+            .expect("can't start the tokio runtime");
+        // Leaked on purpose: one per process, and a runtime inherited across fork() must
+        // never be dropped (its threads don't exist in the child).
+        let runtime: &'static Runtime = Box::leak(Box::new(runtime));
+        runtime.handle().clone()
+    })
 }
 
 /// pyo3-async-runtimes adapter: spawns Python-awaited futures on [`handle`].

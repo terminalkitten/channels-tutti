@@ -74,9 +74,7 @@ class TuttiLayer(BaseChannelLayer):
         await self._client.send(self._wire(channel), message, self._ttl_ms)
 
     async def receive(self, channel: str) -> dict[str, Any]:
-        # The Rust client checks the name: no regex on the hot path.
-        if "!" in channel and not self._client.owns(channel):
-            raise ValueError("Wrong client prefix")
+        # The Rust client checks the name and a specific channel's owner: no regex here.
         wire = self._wire(channel)
         message = self._client.receive_now(wire)
         if message is not None:

@@ -13,6 +13,7 @@ name = "tutti_client"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+arc-swap.workspace = true
 bytes.workspace = true
 dashmap.workspace = true
 futures-util.workspace = true
@@ -28,3 +29,6 @@ tutti-protocol.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
