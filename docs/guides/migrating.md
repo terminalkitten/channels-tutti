@@ -2,7 +2,7 @@
 title: Migrate from channels_redis
 description: What to change, and where Tutti behaves differently.
 sidebar:
-  order: 2
+  order: 3
 ---
 
 1. Install `channels-tutti` and run a broker.

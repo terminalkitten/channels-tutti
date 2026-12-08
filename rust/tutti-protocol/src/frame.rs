@@ -1,4 +1,4 @@
-//! Frames and their hand-written msgpack encoding (`docs/PROTOCOL.md`).
+//! Frames and their hand-written msgpack encoding (`docs/reference/protocol.md`).
 
 use bytes::Bytes;
 use rmp::{decode as rd, encode as wr};

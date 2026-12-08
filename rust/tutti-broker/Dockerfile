@@ -10,5 +10,5 @@ EXPOSE 7100
 USER nonroot
 ENTRYPOINT ["tutti-broker"]
 # Plain TCP: the broker warns about it. Pass --tls-cert, --tls-key and --tls-client-ca
-# outside a trusted network (docs/SECURITY.md).
+# outside a trusted network (docs/guides/security.md).
 CMD ["--listen", "tcp://0.0.0.0:7100"]

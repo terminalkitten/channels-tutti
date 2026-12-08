@@ -50,14 +50,14 @@ CHANNEL_LAYERS = {
 `expiry` and `capacity` work as in channels_redis. `group_expiry`, `capacity` and
 `channel_capacity` for normal channels and groups are set on the broker
 (`tutti-broker --help`). For TCP between hosts, use mTLS: see
-[docs/SECURITY.md](docs/SECURITY.md).
+[docs/guides/security.md](docs/guides/security.md).
 
 ## Deploy
 
 One broker serves every app process. On one host, use a Unix socket. Between hosts,
 use TCP with mTLS: the Docker image's default `tcp://0.0.0.0:7100` has no
 encryption or authentication, and the broker logs a warning about it. See
-[docs/SECURITY.md](docs/SECURITY.md).
+[docs/guides/security.md](docs/guides/security.md).
 
 A systemd unit:
 
@@ -142,5 +142,5 @@ just check                                 # everything CI runs
 just bench --quick                         # benchmarks (needs `just redis`)
 ```
 
-The wire protocol is in [docs/PROTOCOL.md](docs/PROTOCOL.md), and benchmarks are in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+The wire protocol is in [docs/reference/protocol.md](docs/reference/protocol.md), and benchmarks are in
+[docs/reference/benchmarks.md](docs/reference/benchmarks.md).

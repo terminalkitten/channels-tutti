@@ -20,8 +20,7 @@ items = ["index.md", "getting-started/index.md"]
 autogenerate = "guides"
 
 [[sidebar]]
-label = "Reference"
-items = ["PROTOCOL.md", "BENCHMARKS.md", "SECURITY.md"]
+autogenerate = "reference"
 
 [[sidebar]]
 label = "Links"

@@ -1,4 +1,4 @@
-//! Wire protocol for Tutti. See `docs/PROTOCOL.md`, the single source of truth.
+//! Wire protocol for Tutti. See `docs/reference/protocol.md`, the single source of truth.
 
 mod codec;
 mod error;

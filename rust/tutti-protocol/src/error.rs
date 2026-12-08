@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// ERR codes (`docs/PROTOCOL.md` §4).
+/// ERR codes (`docs/reference/protocol.md` §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ErrorCode {

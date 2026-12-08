@@ -13,8 +13,8 @@ Early development. The first release candidates are on PyPI and crates.io.
 
 ## Why Tutti
 
-- **Low latency.** A send→receive round trip takes about 72 µs, against about 1.5 ms for
-  channels_redis and 250 µs for its pub/sub layer. See [Benchmarks](BENCHMARKS.md).
+- **Low latency.** A send→receive round trip takes about 75 µs, against about 1.6 ms for
+  channels_redis and 270 µs for its pub/sub layer. See [Benchmarks](reference/benchmarks.md).
 - **Fast fan-out.** One `group_send` becomes one frame per process, not one per member.
 - **No duplicates.** Competing consumers on a normal channel each get a message once.
 - **One small binary.** No Redis to run: the broker is a single static binary or container.

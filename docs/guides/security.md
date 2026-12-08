@@ -1,10 +1,9 @@
-# Security
-
-## Reporting a vulnerability
-
-Please report vulnerabilities privately through GitHub's
-[private vulnerability reporting](https://github.com/terminalkitten/channels-tutti/security/advisories/new),
-not in a public issue.
+---
+title: Security
+description: What protects the broker, mTLS between hosts, and the resource limits.
+sidebar:
+  order: 2
+---
 
 ## What protects the broker
 
@@ -89,5 +88,7 @@ A connected client is trusted with these limits, all configurable (`tutti-broker
 - Messages are not encrypted inside the broker, and a client can read any normal
   channel and join any group. Isolate projects with separate brokers, not prefixes.
 - Nothing is written to disk: a broker restart loses queued messages.
-- The decoder is fuzzed nightly (`fuzz/`), and dependencies are checked with
-  `cargo deny` and `cargo audit` in CI.
+
+Report vulnerabilities privately through GitHub's
+[private vulnerability reporting](https://github.com/terminalkitten/channels-tutti/security/advisories/new),
+not in a public issue.

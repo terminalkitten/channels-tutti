@@ -35,7 +35,7 @@ CHANNEL_LAYERS = {
 
 `expiry` and `capacity` work as in channels_redis. `group_expiry`, `capacity` and
 `channel_capacity` for normal channels and groups are set on the broker
-(`tutti-broker --help`). For TCP between hosts, use mTLS: see [Security](../SECURITY.md).
+(`tutti-broker --help`). For TCP between hosts, use mTLS: see [Security](../guides/security.md).
 
 ## Try it
 
