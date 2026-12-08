@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   socket with `--unix-mode` from the start, and on shutdown only removes its own socket file.
 - Messages nest at most 256 deep (msgpack allows 1024); deeper raises `ValueError`.
   1024 levels overflowed musl's 128 KiB thread stacks.
+- `send`, `group_add`, `group_discard`, `group_send` and `flush` resolve their futures
+  the way `receive` does, in batches on the event loop, without taking the GIL on the
+  client's threads: about 6x the throughput for many concurrent calls, and 1.3x for
+  calls awaited one by one. The client no longer depends on pyo3-async-runtimes.
+- Packing a `bytearray` or `memoryview` copies it once, and unpacking builds each list
+  at its final size.
 
 ### Fixed
 
