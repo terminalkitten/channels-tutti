@@ -254,6 +254,14 @@ impl Client {
         let core = self.core();
         let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
         let future = event_loop.call_method0("create_future")?;
+        // Already queued: no round trip through the runtime thread.
+        if let Some(payload) = core.try_receive_now(&channel) {
+            match convert::decode(py, &payload) {
+                Ok(message) => future.call_method1("set_result", (message,))?,
+                Err(e) => future.call_method1("set_exception", (e.into_value(py),))?,
+            };
+            return Ok(future);
+        }
         let (fut, ev) = (future.clone().unbind(), event_loop.unbind());
         let task = runtime::handle().spawn(async move {
             let result = core.receive(channel.clone()).await;

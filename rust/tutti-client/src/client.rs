@@ -292,6 +292,23 @@ impl Client {
         }
     }
 
+    /// A message already here for `channel`, without waiting: from a specific channel's
+    /// local queue, or one put back on a normal channel.
+    pub fn try_receive_now(&self, channel: &str) -> Option<Bytes> {
+        let Some(local) = self.local_id(channel) else {
+            return self.returned.get_mut(channel)?.pop_front();
+        };
+        let mut q = self.local.get_mut(local)?;
+        let now = Instant::now();
+        q.touched = Some(now);
+        while let Some((expires, payload)) = q.items.pop_front() {
+            if expires > now {
+                return Some(payload);
+            }
+        }
+        None
+    }
+
     async fn receive_local(&self, local: &str) -> Bytes {
         loop {
             let notify = {
