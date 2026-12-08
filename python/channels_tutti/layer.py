@@ -11,7 +11,7 @@ from channels_tutti.core import Client
 
 logger = logging.getLogger("channels_tutti")
 
-_BROKER_DEFAULTS = {"group_expiry": 86400, "capacity": 100, "channel_capacity": None}
+_BROKER_DEFAULTS = {"capacity": 100, "channel_capacity": None, "group_expiry": 86400}
 
 
 class TuttiLayer(BaseChannelLayer):
@@ -42,6 +42,8 @@ class TuttiLayer(BaseChannelLayer):
         self.hosts = [hosts] if isinstance(hosts, str) else list(hosts)
         self.prefix = prefix
         self.group_expiry = group_expiry
+        self._wire_prefix = f"{prefix}." if prefix else ""
+        self._ttl_ms = int(expiry * 1000)
         self._client = Client(
             self.hosts,
             tls=tls,
@@ -49,37 +51,28 @@ class TuttiLayer(BaseChannelLayer):
             local_capacity=capacity,
             connect_timeout=connect_timeout,
         )
-        overrides = {
-            name: value
-            for name, value in [
-                ("group_expiry", group_expiry),
-                ("capacity", capacity),
-                ("channel_capacity", channel_capacity),
-            ]
-            if value != _BROKER_DEFAULTS[name]
+        settings = {
+            "capacity": capacity,
+            "channel_capacity": channel_capacity,
+            "group_expiry": group_expiry,
         }
+        overrides = [name for name, value in settings.items() if value != _BROKER_DEFAULTS[name]]
         if overrides:
             logger.warning(
                 "%s are enforced by the Tutti broker: set them there too "
                 "(--group-expiry, --default-capacity, --capacity)",
-                ", ".join(sorted(overrides)),
+                ", ".join(overrides),
             )
 
-    @property
-    def _ttl_ms(self) -> int:
-        return int(self.expiry * 1000)
-
     def _wire(self, name: str) -> str:
-        if "!" in name or not self.prefix:
-            return name
-        return f"{self.prefix}.{name}"
+        return name if "!" in name else self._wire_prefix + name
 
-    async def send(self, channel: str, message: dict) -> None:
+    async def send(self, channel: str, message: dict[str, Any]) -> None:
         assert isinstance(message, dict), "message is not a dict"  # noqa: S101 (as channels_redis)
         self.require_valid_channel_name(channel)
         await self._client.send(self._wire(channel), message, self._ttl_ms)
 
-    async def receive(self, channel: str) -> dict:
+    async def receive(self, channel: str) -> dict[str, Any]:
         self.require_valid_channel_name(channel)
         if "!" in channel:
             assert self.non_local_name(channel).endswith(self._client.proc_key), (  # noqa: S101
@@ -102,16 +95,16 @@ class TuttiLayer(BaseChannelLayer):
     async def group_add(self, group: str, channel: str) -> None:
         self.require_valid_group_name(group)
         self.require_valid_channel_name(channel)
-        await self._client.group_add(self._wire(group), self._wire(channel))
+        await self._client.group_add(self._wire_prefix + group, self._wire(channel))
 
     async def group_discard(self, group: str, channel: str) -> None:
         self.require_valid_group_name(group)
         self.require_valid_channel_name(channel)
-        await self._client.group_discard(self._wire(group), self._wire(channel))
+        await self._client.group_discard(self._wire_prefix + group, self._wire(channel))
 
-    async def group_send(self, group: str, message: dict) -> None:
+    async def group_send(self, group: str, message: dict[str, Any]) -> None:
         self.require_valid_group_name(group)
-        await self._client.group_send(self._wire(group), message, self._ttl_ms)
+        await self._client.group_send(self._wire_prefix + group, message, self._ttl_ms)
 
     async def flush(self) -> None:
         await self._client.flush()
