@@ -12,8 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::codec::Framed;
-use tutti_broker::config::Config;
-use tutti_broker::Server;
+use tutti_broker::{Config, Server};
 use tutti_protocol::{decode, encode, ErrorCode, Frame, FrameCodec, PROTOCOL_VERSION};
 
 const WAIT: Duration = Duration::from_secs(2);

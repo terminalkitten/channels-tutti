@@ -42,6 +42,7 @@ fn file_id(path: &std::path::Path) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
+/// A broker with its listeners bound, ready to [`run`](Server::run).
 pub struct Server {
     state: Arc<State>,
     opts: Arc<ConnOpts>,
@@ -55,6 +56,7 @@ fn invalid(msg: String) -> io::Error {
 }
 
 impl Server {
+    /// Binds every `--listen` address and the metrics listener.
     pub async fn bind(config: &Config) -> io::Result<Self> {
         let tls = match (&config.tls_cert, &config.tls_key) {
             (Some(cert), Some(key)) => Some(crate::tls::acceptor(
@@ -115,10 +117,12 @@ impl Server {
         })
     }
 
+    /// The metrics listener's address, if any.
     pub fn metrics_addr(&self) -> Option<SocketAddr> {
         self.metrics.as_ref().and_then(|l| l.local_addr().ok())
     }
 
+    /// The bound TCP listener addresses.
     pub fn tcp_addrs(&self) -> Vec<SocketAddr> {
         self.listeners
             .iter()

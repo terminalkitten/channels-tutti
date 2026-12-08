@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LengthDelimitedCodec` returned by `codec()`, and `is_too_large` is gone: match
   `CodecError::TooLarge`. `Frame`, `ErrorCode` and `DecodeError` are `#[non_exhaustive]`.
   `expiry_deadline` is hidden from the docs, as it isn't part of the protocol.
+- `tutti-broker`: the library exports only `Server` and `Config`.
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 

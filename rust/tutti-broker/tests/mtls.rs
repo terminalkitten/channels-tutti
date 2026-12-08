@@ -20,8 +20,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{crypto, ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 use tokio_util::codec::Framed;
-use tutti_broker::config::Config;
-use tutti_broker::Server;
+use tutti_broker::{Config, Server};
 use tutti_protocol::{decode, encode, Frame, FrameCodec, PROTOCOL_VERSION};
 
 const WAIT: Duration = Duration::from_secs(2);

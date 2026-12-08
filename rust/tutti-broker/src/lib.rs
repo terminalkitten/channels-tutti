@@ -1,8 +1,13 @@
-pub mod config;
-pub mod conn;
-pub mod metrics;
-pub mod server;
-pub mod state;
-pub mod tls;
+//! The tutti broker: run it with [`Server::bind`] and [`Server::run`], configured by
+//! [`Config`].
 
+mod config;
+mod conn;
+mod metrics;
+mod server;
+#[doc(hidden)]
+pub mod state;
+mod tls;
+
+pub use config::Config;
 pub use server::Server;

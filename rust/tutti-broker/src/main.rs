@@ -2,8 +2,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
-use tutti_broker::config::Config;
-use tutti_broker::Server;
+use tutti_broker::{Config, Server};
 
 #[tokio::main]
 async fn main() -> ExitCode {
