@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -116,6 +117,8 @@ pub struct Client {
     returned: DashMap<String, VecDeque<Bytes>>,
     local: DashMap<String, LocalQueue>,
     memberships: DashSet<(String, String)>,
+    /// Keys the hash in local ids, so DELIVERs for ids never handed out are ignored.
+    id_key: RandomState,
     pub stats: Stats,
     shutdown: CancellationToken,
     bounce: Arc<Notify>,
@@ -161,6 +164,7 @@ impl Client {
             returned: DashMap::new(),
             local: DashMap::new(),
             memberships: DashSet::new(),
+            id_key: RandomState::new(),
             stats: Stats::default(),
             shutdown: CancellationToken::new(),
             bounce: Arc::new(Notify::new()),
@@ -173,7 +177,27 @@ impl Client {
 
     /// `f"{prefix}.{token}!{uuid hex}"`, as channels_redis names specific channels.
     pub fn channel_name(&self, prefix: &str) -> String {
-        format!("{prefix}.{}!{}", self.token, random_hex(16))
+        let mut r = [0u8; 8];
+        getrandom::fill(&mut r).expect("system randomness unavailable");
+        let r = u64::from_le_bytes(r);
+        format!(
+            "{prefix}.{}!{r:016x}{:016x}",
+            self.token,
+            self.id_key.hash_one(r)
+        )
+    }
+
+    /// True for a local id that `channel_name` made: random half, then its keyed hash.
+    fn handed_out(&self, local: &str) -> bool {
+        let lower_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if local.len() != 32 || !lower_hex(local) {
+            return false;
+        }
+        let (r, mac) = local.split_at(16);
+        matches!(
+            (u64::from_str_radix(r, 16), u64::from_str_radix(mac, 16)),
+            (Ok(r), Ok(mac)) if self.id_key.hash_one(r) == mac
+        )
     }
 
     /// A new specific channel, once the broker knows this process: a message sent to it
@@ -537,13 +561,22 @@ impl Client {
     }
 
     fn keep_returned(&self, channel: String, payload: Bytes) {
-        self.returned.entry(channel).or_default().push_back(payload);
+        let mut q = self.returned.entry(channel).or_default();
+        if q.len() >= self.cfg.local_capacity {
+            q.pop_front();
+            self.stats.local_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        q.push_back(payload);
     }
 
     fn deliver(&self, local_ids: Vec<String>, payload: &Bytes) {
         let now = Instant::now();
         let expires = tutti_protocol::expiry_deadline(self.cfg.expiry);
         for id in local_ids {
+            // A queue for any other id is one the app asked for.
+            if !self.local.contains_key(&id) && !self.handed_out(&id) {
+                continue;
+            }
             let mut q = self.local.entry(id).or_default();
             if q.items.len() >= self.cfg.local_capacity {
                 q.items.pop_front();
@@ -561,7 +594,9 @@ impl Client {
         let idle = self.cfg.expiry * 2;
         self.local.retain(|_, q| {
             q.items.retain(|(expires, _)| *expires > now);
-            !q.items.is_empty() || q.touched.is_some_and(|t| now.duration_since(t) < idle)
+            !q.items.is_empty()
+                || q.touched.is_some_and(|t| now.duration_since(t) < idle)
+                || Arc::strong_count(&q.notify) > 1 // a receiver is waiting
         });
     }
 

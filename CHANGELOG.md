@@ -68,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outbound queue is full.
 - A request other than `receive` that gets no reply in 30 s fails with
   `ConnectionError`.
+- A `receive` waiting on a specific channel for more than twice `expiry` no longer
+  misses the next message: the idle sweep dropped its queue.
+- The client ignores DELIVERs for specific channels it never named, and keeps at most
+  `capacity` messages put back per normal channel.
 
 ## [0.1.0-rc.2] - 2026-12-08
 

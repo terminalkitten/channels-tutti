@@ -281,6 +281,67 @@ async fn unanswered_request_times_out() {
     assert_eq!(client.pending_count(), 0);
 }
 
+#[tokio::test]
+async fn waiting_receiver_keeps_its_queue() {
+    let cfg = Config {
+        expiry: Duration::from_millis(100),
+        ..config()
+    };
+    let (client, mut conns) = start(cfg, 64 * 1024);
+    let mut peer = accept(&mut conns, 10_000, DEFAULT_MAX_FRAME_LENGTH).await;
+    client.wait_up().await.unwrap();
+    let name = client.channel_name("specific");
+    let c = client.clone();
+    let n = name.clone();
+    let receive = tokio::spawn(async move { c.receive(&n).await });
+    // Past twice the expiry, and a sweep.
+    tokio::time::sleep(super::SWEEP_EVERY * 2).await;
+    let deliver = Frame::Deliver {
+        local_ids: vec![client.local_id(&name).unwrap().to_owned()],
+        payload: Bytes::from_static(b"hi"),
+    };
+    send(&mut peer, &deliver).await;
+    let got = timeout(Duration::from_secs(1), receive)
+        .await
+        .expect("the waiting receiver missed its message");
+    assert_eq!(got.unwrap().unwrap(), Bytes::from_static(b"hi"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn deliver_ignores_local_ids_never_handed_out() {
+    let (client, mut conns) = start(config(), 64 * 1024);
+    let mut peer = accept(&mut conns, 10_000, DEFAULT_MAX_FRAME_LENGTH).await;
+    client.wait_up().await.unwrap();
+    let unknown: Vec<String> = (0..100).map(|i| format!("{i:032x}")).collect();
+    let mut ids = unknown;
+    ids.push(local_id(&client));
+    send(
+        &mut peer,
+        &Frame::Deliver {
+            local_ids: ids,
+            payload: Bytes::new(),
+        },
+    )
+    .await;
+    while client.stats.delivered.load(Ordering::Relaxed) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(client.stats.delivered.load(Ordering::Relaxed), 1);
+    assert_eq!(client.local_count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn returned_messages_are_capped() {
+    let (client, _conns) = start(config(), 64 * 1024);
+    for _ in 0..client.cfg.local_capacity * 2 {
+        client.keep_returned("q".into(), Bytes::new());
+    }
+    assert_eq!(
+        client.returned.get("q").unwrap().len(),
+        client.cfg.local_capacity
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_broker_times_out() {
     let (client, mut conns) = start(config(), 64 * 1024);
