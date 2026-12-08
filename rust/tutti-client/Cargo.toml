@@ -28,6 +28,9 @@ tokio-rustls.workspace = true
 rustls-pki-types.workspace = true
 tutti-protocol.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+
 [lints]
 workspace = true
 

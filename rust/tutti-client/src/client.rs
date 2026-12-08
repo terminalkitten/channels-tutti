@@ -1,23 +1,31 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use dashmap::{DashMap, DashSet};
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
-use tokio::time::timeout;
-use tokio_util::codec::Framed;
+use tokio::time::{timeout, MissedTickBehavior};
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tutti_protocol::names::split_specific;
 use tutti_protocol::{
     codec, decode, encode, ErrorCode, Frame, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION,
 };
 
+#[cfg(test)]
+mod tests;
+
 const OUTBOUND_CAPACITY: usize = 10_000;
+/// Most queued frames written per flush.
+const WRITE_BATCH: usize = 256;
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 const BACKOFF_BASE: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
@@ -123,6 +131,15 @@ impl Client {
     /// Creates the client and starts connecting in the background. Must run inside the
     /// tokio runtime.
     pub fn start(cfg: Config) -> Arc<Self> {
+        let (host, tls) = (cfg.host.clone(), cfg.tls.clone());
+        let dial: Dial = Arc::new(move || {
+            let (host, tls) = (host.clone(), tls.clone());
+            Box::pin(async move { connect(&host, tls.as_ref()).await })
+        });
+        Self::start_with(cfg, dial)
+    }
+
+    fn start_with(cfg: Config, dial: Dial) -> Arc<Self> {
         let (out, out_rx) = mpsc::channel(OUTBOUND_CAPACITY);
         let (state_tx, state) = watch::channel(State::Connecting(None));
         let client = Arc::new(Self {
@@ -144,7 +161,7 @@ impl Client {
             bounce: Arc::new(Notify::new()),
             bounce_hold_ms: AtomicU64::new(0),
         });
-        tokio::spawn(connection(Arc::downgrade(&client), out_rx, state_tx));
+        tokio::spawn(connection(Arc::downgrade(&client), dial, out_rx, state_tx));
         tokio::spawn(sweeper(Arc::downgrade(&client)));
         client
     }
@@ -610,6 +627,7 @@ async fn sweeper(client: Weak<Client>) {
 
 async fn connection(
     client: Weak<Client>,
+    dial: Dial,
     mut out_rx: mpsc::Receiver<(u64, Bytes)>,
     state: watch::Sender<State>,
 ) {
@@ -628,6 +646,7 @@ async fn connection(
     loop {
         let mut link = Link {
             cfg: &cfg,
+            dial: &dial,
             token: &token,
             client: &client,
             out_rx: &mut out_rx,
@@ -676,25 +695,25 @@ fn backoff(attempt: u32) -> Duration {
     full.mul_f64(0.5 + jitter / 2.0)
 }
 
-enum Stream {
-    Tcp(tokio::net::TcpStream),
-    Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
-    #[cfg(unix)]
-    Unix(tokio::net::UnixStream),
-}
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+type Stream = Box<dyn Io>;
+type Dial =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Stream>> + Send>> + Send + Sync>;
 
 async fn connect(host: &str, tls: Option<&crate::tls::Tls>) -> std::io::Result<Stream> {
     if let Some(addr) = host.strip_prefix("tcp://") {
         let s = tokio::net::TcpStream::connect(addr).await?;
         s.set_nodelay(true)?;
         return Ok(match tls {
-            Some(tls) => Stream::Tls(Box::new(tls.connect(addr, s).await?)),
-            None => Stream::Tcp(s),
+            Some(tls) => Box::new(tls.connect(addr, s).await?),
+            None => Box::new(s),
         });
     }
     #[cfg(unix)]
     if let Some(path) = host.strip_prefix("unix://") {
-        return Ok(Stream::Unix(tokio::net::UnixStream::connect(path).await?));
+        return Ok(Box::new(tokio::net::UnixStream::connect(path).await?));
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
@@ -704,6 +723,7 @@ async fn connect(host: &str, tls: Option<&crate::tls::Tls>) -> std::io::Result<S
 
 struct Link<'a> {
     cfg: &'a Config,
+    dial: &'a Dial,
     token: &'a str,
     client: &'a Weak<Client>,
     out_rx: &'a mut mpsc::Receiver<(u64, Bytes)>,
@@ -716,25 +736,14 @@ struct Link<'a> {
 impl Link<'_> {
     async fn connect_and_run(&mut self) -> String {
         let host = &self.cfg.host;
-        match timeout(
-            self.cfg.connect_timeout,
-            connect(host, self.cfg.tls.as_ref()),
-        )
-        .await
-        {
+        match timeout(self.cfg.connect_timeout, (self.dial)()).await {
             Err(_) => format!("timed out connecting to {host}"),
             Ok(Err(e)) => format!("can't connect to {host}: {e}"),
-            Ok(Ok(Stream::Tcp(s))) => self.run(s).await,
-            Ok(Ok(Stream::Tls(s))) => self.run(s).await,
-            #[cfg(unix)]
-            Ok(Ok(Stream::Unix(s))) => self.run(s).await,
+            Ok(Ok(s)) => self.run(s).await,
         }
     }
 
-    async fn run<S>(&mut self, stream: S) -> String
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
+    async fn run(&mut self, stream: Stream) -> String {
         let mut framed = Framed::new(stream, codec(DEFAULT_MAX_FRAME_LENGTH));
         macro_rules! next_frame {
             () => {
@@ -800,54 +809,78 @@ impl Link<'_> {
         }
         drop(client);
 
-        let (mut sink, mut source) = framed.split();
-        let mut ping = tokio::time::interval(heartbeat);
-        let mut last_inbound = Instant::now();
-        let mut nonce = 0u64;
-        loop {
-            tokio::select! {
-                () = self.bounce.notified() => return "bounced".into(),
-                frame = self.out_rx.recv() => {
-                    let Some(first) = frame else { return "client dropped".into() };
-                    let mut next = Some(first);
-                    while let Some((frame_generation, frame)) = next {
-                        if frame_generation == generation && sink.feed(frame).await.is_err() {
-                            return "write failed".into();
-                        }
-                        next = self.out_rx.try_recv().ok();
-                    }
-                    if sink.flush().await.is_err() {
-                        return "write failed".into();
-                    }
-                }
-                body = source.next() => {
-                    let body = match body {
-                        Some(Ok(body)) => body.freeze(),
-                        Some(Err(e)) => return format!("read failed: {e}"),
-                        None => return "broker closed the connection".into(),
-                    };
-                    last_inbound = Instant::now();
-                    match decode(&body) {
-                        Ok(Frame::Goodbye { reason }) => {
-                            return format!("broker said goodbye: {reason}")
-                        }
-                        Ok(frame) => match self.client.upgrade() {
-                            Some(c) => c.on_frame(frame),
-                            None => return "client dropped".into(),
-                        },
-                        Err(e) => return format!("bad frame from broker: {e}"),
-                    }
-                }
-                _ = ping.tick() => {
-                    if last_inbound.elapsed() > heartbeat * 3 {
-                        return "broker heartbeat timed out".into();
-                    }
-                    nonce += 1;
-                    if sink.send(encode(&Frame::Ping { nonce })).await.is_err() {
-                        return "write failed".into();
-                    }
+        let (sink, source) = framed.split();
+        tokio::select! {
+            biased;
+            () = self.bounce.notified() => "bounced".into(),
+            reason = read_loop(source, heartbeat, self.client) => reason,
+            reason = write_loop(sink, self.out_rx, heartbeat, generation) => reason,
+        }
+    }
+}
+
+/// Reads until the link fails. No frame for 3 heartbeats means the broker is gone.
+async fn read_loop(
+    mut source: SplitStream<Framed<Stream, LengthDelimitedCodec>>,
+    heartbeat: Duration,
+    client: &Weak<Client>,
+) -> String {
+    loop {
+        // `timeout` polls the read first: a frame waiting after a stall still counts.
+        let body = match timeout(heartbeat * 3, source.next()).await {
+            Err(_) => return "broker heartbeat timed out".into(),
+            Ok(Some(Ok(body))) => body.freeze(),
+            Ok(Some(Err(e))) => return format!("read failed: {e}"),
+            Ok(None) => return "broker closed the connection".into(),
+        };
+        match decode(&body) {
+            Ok(Frame::Goodbye { reason }) => return format!("broker said goodbye: {reason}"),
+            Ok(frame) => match client.upgrade() {
+                Some(c) => c.on_frame(frame),
+                None => return "client dropped".into(),
+            },
+            Err(e) => return format!("bad frame from broker: {e}"),
+        }
+    }
+}
+
+/// Writes queued frames and pings until the link fails. A write that takes longer than
+/// 3 heartbeats ends the link.
+async fn write_loop(
+    mut sink: SplitSink<Framed<Stream, LengthDelimitedCodec>, Bytes>,
+    out_rx: &mut mpsc::Receiver<(u64, Bytes)>,
+    heartbeat: Duration,
+    generation: u64,
+) -> String {
+    let mut ping = tokio::time::interval(heartbeat);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut nonce = 0u64;
+    let mut batch = Vec::with_capacity(WRITE_BATCH);
+    loop {
+        tokio::select! {
+            biased;
+            _ = ping.tick() => {
+                nonce += 1;
+                batch.push((generation, encode(&Frame::Ping { nonce })));
+            }
+            n = out_rx.recv_many(&mut batch, WRITE_BATCH) => {
+                if n == 0 {
+                    return "client dropped".into();
                 }
             }
+        }
+        let write = async {
+            for (frame_generation, frame) in batch.drain(..) {
+                if frame_generation == generation {
+                    sink.feed(frame).await?;
+                }
+            }
+            sink.flush().await
+        };
+        match timeout(heartbeat * 3, write).await {
+            Err(_) => return "write timed out".into(),
+            Ok(Err(e)) => return format!("write failed: {e}"),
+            Ok(Ok(())) => {}
         }
     }
 }
