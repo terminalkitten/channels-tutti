@@ -1,5 +1,9 @@
 import asyncio
+import contextlib
+import gc
+import os
 import threading
+import weakref
 
 from asgiref.sync import async_to_sync
 
@@ -41,3 +45,51 @@ def test_receive_on_one_thread_while_another_sends(tutti_layer):
     async_to_sync(tutti_layer.send)(channel, {"type": "m"})
     receiver.join(timeout=5)
     assert got == [{"type": "m"}]
+
+
+def test_short_lived_loops_leak_no_fds_or_loops(tutti_layer):
+    loops = weakref.WeakSet()
+
+    async def receive_waiting(i):
+        loops.add(asyncio.get_running_loop())
+        task = asyncio.ensure_future(tutti_layer.receive("worker"))
+        await asyncio.sleep(0.001)
+        if i % 3 == 0:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return
+        await tutti_layer.send("worker", {"type": "m", "i": i})
+        assert await task == {"type": "m", "i": i}
+
+    asyncio.run(receive_waiting(1))  # connects
+    fds = len(os.listdir("/dev/fd"))
+    for i in range(200):
+        if i % 2:
+            async_to_sync(receive_waiting)(i)
+        else:
+            asyncio.run(receive_waiting(i))
+    gc.collect()
+    assert len(os.listdir("/dev/fd")) <= fds
+    assert not list(loops)
+
+
+class NoReaderLoop(asyncio.SelectorEventLoop):
+    """Like Windows' proactor loop: no add_reader."""
+
+    def add_reader(self, fd, callback, *args):
+        raise NotImplementedError
+
+
+def test_loops_without_add_reader_still_receive(tutti_layer):
+    async def main():
+        task = asyncio.ensure_future(tutti_layer.receive("worker"))
+        await asyncio.sleep(0.001)
+        await tutti_layer.send("worker", {"type": "m"})
+        return await asyncio.wait_for(task, 5)
+
+    loop = NoReaderLoop()
+    try:
+        assert loop.run_until_complete(main()) == {"type": "m"}
+    finally:
+        loop.close()

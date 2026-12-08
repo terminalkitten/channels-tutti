@@ -1,4 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,7 +15,7 @@ use pyo3::exceptions::{PyConnectionError, PyRuntimeError, PyTypeError, PyValueEr
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyType};
+use pyo3::types::{PyDict, PyType, PyWeakrefMethods, PyWeakrefReference};
 use pyo3_async_runtimes::generic::future_into_py;
 use tutti_protocol::names::{
     is_valid_wire_channel as is_valid_channel, is_valid_wire_group as is_valid_group,
@@ -72,18 +78,20 @@ fn to_py(err: Error) -> PyErr {
     }
 }
 
-/// A receive result on its way to its future. Dropped without landing (the loop closed),
-/// its message goes back to the front of its channel.
+/// A receive result on its way to its future. Dropped unlanded, its message goes back.
 struct Landing {
     core: Arc<client::Client>,
     channel: String,
-    future: Py<PyAny>,
+    // Weak: a receive waiting on a closed loop mustn't keep the loop alive.
+    future: Py<PyWeakrefReference>,
     result: Option<Result<Bytes, Error>>,
 }
 
 impl Landing {
     fn land(&mut self, py: Python<'_>) -> PyResult<()> {
-        let future = self.future.bind(py);
+        let Some(future) = self.future.bind(py).upgrade() else {
+            return Ok(());
+        };
         // Cancelled (or `done()` raised): keep the result, so dropping puts it back.
         if future.call_method0(intern!(py, "done"))?.is_truthy()? {
             return Ok(());
@@ -107,11 +115,20 @@ impl Drop for Landing {
     }
 }
 
-/// Lands receive results on one event loop in batches: the first result of a batch
-/// schedules one `Drain` with `call_soon_threadsafe`; results arriving before it runs
-/// join its batch. A group DELIVER to many waiting receivers costs one GIL hand-off.
+fn land_all(py: Python<'_>, landings: Vec<Landing>) -> PyResult<()> {
+    let mut first_err = None;
+    for mut landing in landings {
+        if let Err(e) = landing.land(py) {
+            first_err.get_or_insert(e);
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+/// Lands receive results on one loop in batches. The first result of a batch wakes the
+/// loop with a byte on a socketpair it watches, so runtime threads never take the GIL.
 struct Lander {
-    event_loop: Py<PyAny>,
+    event_loop: LoopRef,
     queue: Mutex<LanderQueue>,
 }
 
@@ -119,6 +136,32 @@ struct Lander {
 struct LanderQueue {
     landings: Vec<Landing>,
     scheduled: bool,
+    closed: bool,
+    // None without add_reader (Windows' proactor): a Drain via call_soon_threadsafe.
+    #[cfg(unix)]
+    wake: Option<Wake>,
+}
+
+#[cfg(unix)]
+struct Wake {
+    rx: UnixStream,
+    tx: UnixStream,
+}
+
+enum LoopRef {
+    // Its callback closes the lander when the loop is collected.
+    Weak(Py<PyWeakrefReference>),
+    // A loop type without weakref support: cleaned up once it's seen closed.
+    Strong(Py<PyAny>),
+}
+
+impl LoopRef {
+    fn get<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        match self {
+            Self::Weak(r) => r.bind(py).upgrade(),
+            Self::Strong(l) => Some(l.bind(py).clone()),
+        }
+    }
 }
 
 impl Lander {
@@ -129,9 +172,22 @@ impl Lander {
     fn push(self: &Arc<Self>, landing: Landing) {
         {
             let mut q = self.lock();
+            if q.closed {
+                drop(q);
+                return; // Dropping `landing` puts it back.
+            }
             q.landings.push(landing);
             if std::mem::replace(&mut q.scheduled, true) {
                 return;
+            }
+            #[cfg(unix)]
+            if let Some(wake) = &q.wake {
+                match (&wake.tx).write(&[0]) {
+                    Ok(_) => return,
+                    // Buffer full: unread wake bytes are already pending.
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                    Err(_) => {}
+                }
             }
         }
         Python::attach(|py| {
@@ -140,37 +196,138 @@ impl Lander {
                 ran: AtomicBool::new(false),
             };
             // On error the loop is closed, and dropping `drain` puts the batch back.
-            let _ = self
-                .event_loop
-                .call_method1(py, intern!(py, "call_soon_threadsafe"), (drain,));
+            if let Some(event_loop) = self.event_loop.get(py) {
+                let _ = event_loop.call_method1(intern!(py, "call_soon_threadsafe"), (drain,));
+            }
         });
     }
 
-    /// Takes the batch and lets the next result schedule a new `Drain`.
+    /// Takes the batch and lets the next result wake the loop again.
     fn take(&self) -> Vec<Landing> {
         let mut q = self.lock();
+        #[cfg(unix)]
+        if let Some(wake) = &q.wake {
+            let mut buf = [0; 64];
+            while matches!((&wake.rx).read(&mut buf), Ok(n) if n > 0) {}
+        }
         q.scheduled = false;
         std::mem::take(&mut q.landings)
     }
+
+    /// The loop is gone or closed: puts queued and later results back.
+    fn close(&self) {
+        let landings = {
+            let mut q = self.lock();
+            q.closed = true;
+            #[cfg(unix)]
+            {
+                q.wake = None;
+            }
+            std::mem::take(&mut q.landings)
+        };
+        drop(landings);
+    }
 }
 
-thread_local! {
-    // One loop per thread; a thread alternating loops just batches less.
-    static LANDER: std::cell::RefCell<Option<Arc<Lander>>> = const { std::cell::RefCell::new(None) };
+// Keyed by loop address: an entry leaves when its loop is collected, before reuse.
+static LANDERS: Mutex<BTreeMap<usize, Arc<Lander>>> = Mutex::new(BTreeMap::new());
+
+fn landers() -> std::sync::MutexGuard<'static, BTreeMap<usize, Arc<Lander>>> {
+    LANDERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn lander_for(event_loop: &Bound<'_, PyAny>) -> Arc<Lander> {
-    LANDER.with_borrow_mut(|slot| match slot {
-        Some(lander) if lander.event_loop.is(event_loop) => lander.clone(),
-        _ => {
-            let lander = Arc::new(Lander {
-                event_loop: event_loop.clone().unbind(),
-                queue: Mutex::default(),
-            });
-            *slot = Some(lander.clone());
-            lander
+fn lander_for(event_loop: &Bound<'_, PyAny>) -> PyResult<Arc<Lander>> {
+    let key = event_loop.as_ptr() as usize;
+    if let Some(lander) = landers().get(&key) {
+        return Ok(lander.clone());
+    }
+    // A new loop (async_to_sync makes one per call): first forget closed ones.
+    let py = event_loop.py();
+    let all: Vec<(usize, Arc<Lander>)> = landers().iter().map(|(k, l)| (*k, l.clone())).collect();
+    for (k, lander) in all {
+        let closed = match lander.event_loop.get(py) {
+            Some(l) => l.call_method0(intern!(py, "is_closed"))?.is_truthy()?,
+            None => true,
+        };
+        if closed {
+            forget_lander(k, &lander);
         }
-    })
+    }
+    let lander = new_lander(event_loop, key)?;
+    let old = landers().insert(key, lander.clone());
+    if let Some(old) = old {
+        old.close();
+    }
+    Ok(lander)
+}
+
+fn forget_lander(key: usize, lander: &Arc<Lander>) {
+    {
+        let mut map = landers();
+        if map.get(&key).is_some_and(|l| Arc::ptr_eq(l, lander)) {
+            map.remove(&key);
+        }
+    }
+    lander.close();
+}
+
+fn new_lander(event_loop: &Bound<'_, PyAny>, key: usize) -> PyResult<Arc<Lander>> {
+    let py = event_loop.py();
+    let loop_ref = match PyWeakrefReference::new_with(event_loop, LoopGone(key)) {
+        Ok(r) => LoopRef::Weak(r.unbind()),
+        Err(e) if e.is_instance_of::<PyTypeError>(py) => {
+            LoopRef::Strong(event_loop.clone().unbind())
+        }
+        Err(e) => return Err(e),
+    };
+    let lander = Arc::new(Lander {
+        event_loop: loop_ref,
+        queue: Mutex::default(),
+    });
+    #[cfg(unix)]
+    {
+        let (rx, tx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        tx.set_nonblocking(true)?;
+        let fd = rx.as_raw_fd();
+        lander.lock().wake = Some(Wake { rx, tx });
+        let wakeup = Wakeup(lander.clone());
+        match event_loop.call_method1(intern!(py, "add_reader"), (fd, wakeup)) {
+            Ok(_) => {}
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyNotImplementedError>(py) => {
+                lander.lock().wake = None
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(lander)
+}
+
+/// Weakref callback: the loop was collected.
+#[pyclass(frozen)]
+struct LoopGone(usize);
+
+#[pymethods]
+impl LoopGone {
+    fn __call__(&self, _weakref: &Bound<'_, PyAny>) {
+        let lander = landers().remove(&self.0);
+        if let Some(lander) = lander {
+            lander.close();
+        }
+    }
+}
+
+/// `add_reader` callback: lands the batch on the loop thread.
+#[cfg(unix)]
+#[pyclass(frozen)]
+struct Wakeup(Arc<Lander>);
+
+#[cfg(unix)]
+#[pymethods]
+impl Wakeup {
+    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        land_all(py, self.0.take())
+    }
 }
 
 #[pyclass(frozen)]
@@ -183,13 +340,7 @@ struct Drain {
 impl Drain {
     fn __call__(&self, py: Python<'_>) -> PyResult<()> {
         self.ran.store(true, Ordering::Relaxed);
-        let mut first_err = None;
-        for mut landing in self.lander.take() {
-            if let Err(e) = landing.land(py) {
-                first_err.get_or_insert(e);
-            }
-        }
-        first_err.map_or(Ok(()), Err)
+        land_all(py, self.lander.take())
     }
 }
 
@@ -373,8 +524,8 @@ impl Client {
         let future = event_loop.call_method0(intern!(py, "create_future"))?;
         // No fast path here: callers try `receive_now` first, and `Client::receive`
         // takes a message queued since then without a round trip to the broker.
-        let lander = lander_for(&event_loop);
-        let fut = future.clone().unbind();
+        let lander = lander_for(&event_loop)?;
+        let fut = PyWeakrefReference::new(&future)?.unbind();
         let task = runtime::handle().spawn(async move {
             let result = core.receive(&channel).await;
             lander.push(Landing {
