@@ -165,5 +165,5 @@ release-prep version:
     sub("pyproject.toml", r'^broker = \["channels-tutti-broker[^"]*"\]', f'broker = ["channels-tutti-broker=={py}"]')
     today = datetime.date.today().isoformat()
     sub("CHANGELOG.md", r"^## \[Unreleased\]$", f"## [Unreleased]\n\n## [{v}] - {today}")
-    print(f"Prepared {v}. Next: cargo update -w && uv lock, review, commit, then:")
-    print(f"  git tag -s v{v} -m v{v} && git push origin v{v}")
+    print(f"Prepared {v}. Next: cargo update -w && uv lock, review, commit and push, then publish")
+    print(f"the draft release on GitHub with tag v{v} (tick pre-release for an rc).")

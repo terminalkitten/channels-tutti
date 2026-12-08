@@ -1,0 +1,27 @@
+# Draft release notes from merged pull requests; publishing the draft starts release.yml.
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+categories:
+  - title: Breaking changes
+    labels: [breaking]
+  - title: Features
+    labels: [enhancement]
+  - title: Fixes
+    labels: [bug]
+  - title: Documentation
+    labels: [documentation]
+  - title: Maintenance
+    labels: [dependencies, ci, chore]
+change-template: "- $TITLE (#$NUMBER)"
+exclude-labels: [skip-changelog]
+version-resolver:
+  major:
+    labels: [breaking]
+  minor:
+    labels: [enhancement]
+  default: patch
+template: |
+  $CHANGES
+
+  **Install:** `pip install channels-tutti[broker]==$RESOLVED_VERSION`, `cargo install tutti-broker`
+  or `docker pull ghcr.io/terminalkitten/tutti-broker:$RESOLVED_VERSION`.

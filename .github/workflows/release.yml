@@ -1,10 +1,11 @@
 name: Release
 
-# A `vX.Y.Z` tag builds every artifact; publishing waits for approval of the `release`
-# environment. `vX.Y.Z-rc.N` tags publish to TestPyPI and only dry-run crates.io.
+# Publishing a GitHub release (the Release Drafter draft) builds every artifact; publishing
+# waits for approval of the `release` environment. `vX.Y.Z-rc.N` tags publish to TestPyPI
+# and only dry-run crates.io.
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -198,13 +199,7 @@ jobs:
           pattern: binaries-*
           path: dist
           merge-multiple: true
-      - name: Release notes from the changelog
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' \
-            CHANGELOG.md > notes.md
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          body_path: notes.md
-          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
-          files: dist/*
+      - name: Attach the broker binaries to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
