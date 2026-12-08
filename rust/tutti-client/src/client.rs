@@ -435,8 +435,14 @@ impl Client {
             Frame::RecvResult { req_id, payload } => {
                 if let Some((_, channel)) = self.cancelled.remove(&req_id) {
                     self.keep_returned(channel, payload);
-                } else {
-                    self.complete(req_id, Reply::Payload(payload));
+                } else if let Some(Reply::Payload(payload)) =
+                    self.complete(req_id, Reply::Payload(payload))
+                {
+                    // A `PendingGuard` marked it cancelled, then took it from `pending`,
+                    // between our two lookups. Its entry stays for the RECV_CANCEL's OK.
+                    if let Some(channel) = self.cancelled.get(&req_id).map(|c| c.clone()) {
+                        self.keep_returned(channel, payload);
+                    }
                 }
             }
             Frame::Deliver { local_ids, payload } => self.deliver(local_ids, &payload),
@@ -444,15 +450,17 @@ impl Client {
         }
     }
 
-    fn complete(&self, req_id: u32, reply: Reply) {
+    /// Hands `reply` to its waiting request. Gives it back if the request isn't pending.
+    fn complete(&self, req_id: u32, reply: Reply) -> Option<Reply> {
         let Some((_, pending)) = self.pending.remove(&req_id) else {
-            return;
+            return Some(reply);
         };
         if let Err(Reply::Payload(payload)) = pending.tx.send(reply) {
             if let Some(channel) = pending.recv_channel {
                 self.keep_returned(channel, payload);
             }
         }
+        None
     }
 
     /// Puts a received message back at the front of its channel, for a caller that went
