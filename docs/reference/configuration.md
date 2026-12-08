@@ -84,6 +84,9 @@ Every flag also reads an environment variable, shown in brackets.
 : Bytes buffered across all channels and grace buffers; a send beyond it fails. Each message
   counts its payload, its channel name and 64 bytes. Default: 512 MiB.
 
+`--max-connections` [`TUTTI_MAX_CONNECTIONS`]
+: Most open connections; more are closed as soon as they're accepted. Default: `10000`.
+
 `--max-recv-waiters` [`TUTTI_MAX_RECV_WAITERS`]
 : Most receives one connection may have waiting; beyond it, receive fails with
   `limit_exceeded`. Default: `10000`.

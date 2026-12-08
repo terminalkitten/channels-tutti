@@ -17,6 +17,7 @@ pub struct Metrics {
     pub frames_in: [AtomicU64; 256],
     pub frames_out: [AtomicU64; 256],
     pub handshake_failures: AtomicU64,
+    pub refused_connections: AtomicU64,
     pub dropped_capacity: AtomicU64,
     pub dropped_slow_consumer: AtomicU64,
     pub dropped_expired: AtomicU64,
@@ -31,6 +32,7 @@ impl Default for Metrics {
             frames_in: [const { AtomicU64::new(0) }; 256],
             frames_out: [const { AtomicU64::new(0) }; 256],
             handshake_failures: AtomicU64::new(0),
+            refused_connections: AtomicU64::new(0),
             dropped_capacity: AtomicU64::new(0),
             dropped_slow_consumer: AtomicU64::new(0),
             dropped_expired: AtomicU64::new(0),
@@ -123,6 +125,12 @@ pub fn render(state: &State) -> String {
         "counter",
         "Connections refused during the handshake (TLS or HELLO).",
         &[(String::new(), load(&m.handshake_failures))],
+    );
+    metric(
+        "refused_connections_total",
+        "counter",
+        "Connections closed at once because of --max-connections.",
+        &[(String::new(), load(&m.refused_connections))],
     );
     out
 }

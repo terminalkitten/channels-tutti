@@ -68,6 +68,11 @@ pub struct Config {
     #[arg(long, env = "TUTTI_MAX_QUEUED_BYTES", default_value_t = 512 << 20)]
     pub max_queued_bytes: usize,
 
+    /// Most open connections; more are closed as soon as they're accepted.
+    #[arg(long, env = "TUTTI_MAX_CONNECTIONS", default_value_t = 10_000,
+          value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+    pub max_connections: usize,
+
     /// Most RECVs one connection may have waiting; beyond it, `limit_exceeded`.
     #[arg(long, env = "TUTTI_MAX_RECV_WAITERS", default_value_t = 10_000)]
     pub max_recv_waiters: usize,

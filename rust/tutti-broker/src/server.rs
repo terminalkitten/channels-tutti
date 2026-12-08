@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -31,6 +32,7 @@ pub struct Server {
     opts: Arc<ConnOpts>,
     listeners: Vec<Listener>,
     metrics: Option<TcpListener>,
+    slots: Arc<Semaphore>,
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -94,6 +96,7 @@ impl Server {
             }),
             listeners,
             metrics,
+            slots: Arc::new(Semaphore::new(config.max_connections)),
         })
     }
 
@@ -121,11 +124,12 @@ impl Server {
         let mut socket_paths = Vec::new();
 
         for listener in self.listeners {
-            let (state, opts, token2, tasks) = (
+            let (state, opts, token2, tasks, slots) = (
                 self.state.clone(),
                 self.opts.clone(),
                 token.clone(),
                 tracker.clone(),
+                self.slots.clone(),
             );
             match listener {
                 Listener::Tcp(l, tls) => {
@@ -137,14 +141,21 @@ impl Server {
                             };
                             match accepted {
                                 Ok((stream, peer)) => {
+                                    let Some(permit) = admit(&slots, &state) else {
+                                        continue;
+                                    };
                                     let _ = stream.set_nodelay(true);
                                     let (state, opts, token) =
                                         (state.clone(), opts.clone(), token2.clone());
                                     let Some(tls) = tls.clone() else {
-                                        tasks.spawn(conn::run(stream, state, opts, token));
+                                        tasks.spawn(async move {
+                                            conn::run(stream, state, opts, token).await;
+                                            drop(permit);
+                                        });
                                         continue;
                                     };
                                     tasks.spawn(async move {
+                                        let _permit = permit;
                                         let handshake = tokio::time::timeout(
                                             conn::HELLO_TIMEOUT,
                                             tls.accept(stream),
@@ -180,12 +191,15 @@ impl Server {
                             };
                             match accepted {
                                 Ok((stream, _)) => {
-                                    tasks.spawn(conn::run(
-                                        stream,
-                                        state.clone(),
-                                        opts.clone(),
-                                        token2.clone(),
-                                    ));
+                                    let Some(permit) = admit(&slots, &state) else {
+                                        continue;
+                                    };
+                                    let (state, opts, token) =
+                                        (state.clone(), opts.clone(), token2.clone());
+                                    tasks.spawn(async move {
+                                        conn::run(stream, state, opts, token).await;
+                                        drop(permit);
+                                    });
                                 }
                                 Err(e) => accept_failed(e).await,
                             }
@@ -228,6 +242,24 @@ impl Server {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// A connection slot, or `None` at `--max-connections`: the caller drops the stream.
+fn admit(slots: &Arc<Semaphore>, state: &State) -> Option<OwnedSemaphorePermit> {
+    let permit = slots.clone().try_acquire_owned().ok();
+    if permit.is_none() {
+        let n = state
+            .metrics
+            .refused_connections
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if (n + 1).is_power_of_two() {
+            tracing::warn!(
+                refused_total = n + 1,
+                "at --max-connections, refused a connection"
+            );
+        }
+    }
+    permit
 }
 
 /// Why a TCP listener on `addr` lets anyone who can reach it in, if it does.

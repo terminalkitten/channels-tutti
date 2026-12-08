@@ -23,6 +23,8 @@ use crate::metrics;
 use crate::state::{Conn, Out, State};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Largest frame read before HELLO is accepted: HELLO is well under it.
+const HELLO_MAX_FRAME_LENGTH: u32 = 4096;
 /// How long a closing connection may take to write out its queue.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a closing connection may take to write GOODBYE.
@@ -66,7 +68,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (read, write) = tokio::io::split(stream);
-    let mut source = FramedRead::new(read, codec(opts.max_frame_length));
+    let mut source = FramedRead::new(
+        read,
+        codec(opts.max_frame_length.min(HELLO_MAX_FRAME_LENGTH)),
+    );
     let mut sink = FramedWrite::new(write, codec(opts.max_frame_length));
 
     let mut nonce = [0u8; NONCE_LEN];
@@ -132,6 +137,9 @@ where
         let _ = sink.send(goodbye(goodbye::PROC_KEY_IN_USE)).await;
         return;
     };
+    source
+        .decoder_mut()
+        .set_max_frame_length(opts.max_frame_length as usize);
     let replay = state.encode_kept(&kept);
     drop(kept);
     let welcome = encode(&Frame::Welcome {

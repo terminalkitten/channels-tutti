@@ -672,6 +672,36 @@ async fn oversized_frames_close_the_connection() {
 }
 
 #[tokio::test]
+async fn frames_before_hello_are_small() {
+    let b = broker(&[]).await;
+    let mut c = Client::raw(&b.path).await;
+    c.send_raw(vec![0; 4200]).await;
+    c.goodbye("too_large").await;
+    let mut c = b.client("p!").await;
+    c.ok(Frame::Send {
+        req_id: 1,
+        channel: "q".into(),
+        ttl_ms: MIN,
+        payload: Bytes::from(vec![0; 100_000]),
+    })
+    .await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn connections_beyond_the_cap_are_closed() {
+    let b = broker(&["--max-connections", "1"]).await;
+    let c = b.client("p!").await;
+    let mut extra = Framed::new(UnixStream::connect(&b.path).await.unwrap(), codec(1 << 20));
+    let end = timeout(WAIT, extra.next()).await.expect("not closed");
+    assert!(end.is_none() || end.unwrap().is_err());
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    b.client("q!").await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn unknown_opcode_with_req_id_gets_err_and_stays_connected() {
     let b = broker(&[]).await;
     let mut c = b.client("p!").await;

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `tutti-broker`: `--max-recv-waiters` caps the receives one connection may have waiting
   (default 10 000), and `--max-ttl` caps message expiry (default one day).
+- `tutti-broker`: `--max-connections` caps open connections (default 10 000). Frames before
+  HELLO are limited to 4 KiB.
 
 ### Changed
 
