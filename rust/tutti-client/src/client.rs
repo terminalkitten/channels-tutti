@@ -574,7 +574,6 @@ impl Client {
     fn deliver(&self, local_ids: Vec<String>, payload: &Bytes) {
         let now = Instant::now();
         let expires = tutti_protocol::expiry_deadline(self.cfg.expiry);
-        let mut delivered = 0;
         for id in local_ids {
             // A queue for any other id is one the app asked for.
             if !self.local.contains_key(&id) && !self.handed_out(&id) {
@@ -588,9 +587,8 @@ impl Client {
             q.items.push_back((expires, payload.clone()));
             q.touched.get_or_insert(now);
             q.notify.notify_one();
-            delivered += 1;
+            self.stats.delivered.fetch_add(1, Ordering::Relaxed);
         }
-        self.stats.delivered.fetch_add(delivered, Ordering::Relaxed);
     }
 
     fn sweep(&self) {
