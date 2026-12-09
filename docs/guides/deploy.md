@@ -38,7 +38,7 @@ A broker next to the app, sharing a socket through a volume:
 ```yaml
 services:
   tutti:
-    image: ghcr.io/terminalkitten/tutti-broker:0.1
+    image: ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.3
     command: ["--listen", "unix:///run/tutti/tutti.sock", "--unix-mode", "0666"]
     volumes: [tutti:/run/tutti]
   web:
@@ -49,6 +49,8 @@ volumes:
 ```
 
 ## Persistence
+
+`--persist` is unreleased: it comes with the next release.
 
 By default the broker keeps everything in memory: a restart loses the messages queued on
 normal channels, and the group memberships of normal channels. Processes re-add the groups
@@ -82,7 +84,7 @@ In Docker, mount a volume on `/data`, which the image's `nonroot` user owns:
 ```yaml
 services:
   tutti:
-    image: ghcr.io/terminalkitten/tutti-broker:0.1
+    image: ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.3
     command: ["--listen", "unix:///run/tutti/tutti.sock", "--unix-mode", "0666", "--persist", "/data"]
     volumes: [tutti:/run/tutti, tutti-data:/data]
 volumes:

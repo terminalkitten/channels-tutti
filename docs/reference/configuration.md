@@ -131,7 +131,8 @@ Every flag also reads an environment variable, shown in brackets.
 
 `--persist DIR` [`TUTTI_PERSIST`]
 : Keep queued messages, group memberships and grace buffers in this directory, so they
-  survive a restart. The log is fsynced once a second. Off by default. See
+  survive a restart. The log is fsynced once a second. Off by default. Unreleased:
+  it comes with the next release. See
   [Deploy](../guides/deploy.md#persistence).
 
 `--persist-max-pending` [`TUTTI_PERSIST_MAX_PENDING`]

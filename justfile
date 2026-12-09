@@ -158,11 +158,16 @@ release-prep version:
         s, n = re.subn(pattern, repl, p.read_text(), count=1, flags=re.M)
         assert n == 1, f"{path}: no match for {pattern}"
         p.write_text(s)
+    old = re.search(r'\[workspace\.package\]\nversion = "([^"]*)"', pathlib.Path("Cargo.toml").read_text())[1]
     sub("Cargo.toml", r'(\[workspace\.package\]\nversion = )"[^"]*"', rf'\1"{v}"')
     sub("Cargo.toml", r'^(tutti-protocol = \{.*version = )"[^"]*"', rf'\1"={v}"')
     # PEP 440 spelling for the Python pin: 0.1.0-rc.1 is 0.1.0rc1.
     py = re.sub(r"-rc\.(\d+)$", r"rc\1", v)
     sub("pyproject.toml", r'^broker = \["channels-tutti-broker[^"]*"\]', f'broker = ["channels-tutti-broker=={py}"]')
+    old_py = re.sub(r"-rc\.(\d+)$", r"rc\1", old)
+    for doc in ["README.md", "docs/index.md", "docs/getting-started/index.md", "docs/guides/deploy.md"]:
+        p = pathlib.Path(doc)
+        p.write_text(p.read_text().replace(old, v).replace(old_py, py))
     today = datetime.date.today().isoformat()
     sub("CHANGELOG.md", r"^## \[Unreleased\]$", f"## [Unreleased]\n\n## [{v}] - {today}")
     import subprocess

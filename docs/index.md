@@ -8,7 +8,7 @@ protocol on TCP or Unix sockets. It's a drop-in replacement for `channels_redis`
 doesn't change, only `CHANNEL_LAYERS` does.
 
 :::note
-Early development. The first release, 0.1.0-rc.2, is coming up.
+Early development. Release candidate 0.1.0-rc.3 is out.
 :::
 
 ::linkbutton[Get started]{href="getting-started/index.md"}

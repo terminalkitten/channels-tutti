@@ -12,7 +12,7 @@ binary that every app process connects to. The layer and the broker together, fr
 
 :::note
 Only release candidates are out yet, so add `--pre` to pip, or pin the version:
-`channels-tutti[broker]==0.1.0rc2`.
+`channels-tutti[broker]==0.1.0rc3`.
 :::
 
 ## Get the broker
@@ -40,14 +40,14 @@ pipx install channels-tutti-broker
 Builds from source; needs [Rust](https://rustup.rs/). A release candidate needs its version:
 
 ```sh
-cargo install tutti-broker --version 0.1.0-rc.2
+cargo install tutti-broker --version 0.1.0-rc.3
 ```
 :::
 :::tab[Docker]
 A small distroless image for linux/amd64 and linux/arm64. It listens on `tcp://0.0.0.0:7100`:
 
 ```sh
-docker run --rm -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.2
+docker run --rm -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.3
 ```
 
 Final releases are also tagged `latest` and `MAJOR.MINOR`. For a Unix socket shared with the
@@ -58,7 +58,7 @@ Static builds for Linux (musl) and macOS are attached to each
 [GitHub release](https://github.com/terminalkitten/channels-tutti/releases), with SHA-256 sums:
 
 ```sh
-version=0.1.0-rc.2
+version=0.1.0-rc.3
 target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin
 name=tutti-broker-$version-$target
 curl -LO https://github.com/terminalkitten/channels-tutti/releases/download/v$version/$name.tar.gz

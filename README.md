@@ -26,7 +26,7 @@ A Rust broker plus a Python client, talking over a small length-prefixed
 msgpack protocol on TCP or Unix sockets. A drop-in replacement for
 `channels_redis`: Django code doesn't change, only `CHANNEL_LAYERS` does.
 
-> Status: early development. The first release, 0.1.0-rc.2, is coming up.
+> Status: early development. Release candidate 0.1.0-rc.3 is out.
 
 Documentation: <https://terminalkitten.github.io/channels-tutti/>
 
@@ -42,7 +42,7 @@ pip install "channels-tutti[broker]"
 ```
 
 Only release candidates are out yet, so add `--pre` to pip, or pin the version:
-`pip install "channels-tutti[broker]==0.1.0rc2"`.
+`pip install "channels-tutti[broker]==0.1.0rc3"`.
 
 ### Get the broker
 
@@ -52,8 +52,8 @@ Install only `channels-tutti` in the app and pick any way to run the broker:
 |---|---|---|
 | PyPI, next to the app | `pip install channels-tutti-broker` | A wheel with the binary; puts `tutti-broker` on `PATH` |
 | PyPI, as a tool | `uv tool install channels-tutti-broker` or `pipx install channels-tutti-broker` | Its own environment, apart from the app |
-| Cargo | `cargo install tutti-broker` | Builds from source; needs Rust. Add `--version 0.1.0-rc.2` for a release candidate |
-| Docker | `docker run -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.2` | Listens on `tcp://0.0.0.0:7100`; see [Deploy](https://terminalkitten.github.io/channels-tutti/guides/deploy/) |
+| Cargo | `cargo install tutti-broker` | Builds from source; needs Rust. Add `--version 0.1.0-rc.3` for a release candidate |
+| Docker | `docker run -p 7100:7100 ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.3` | Listens on `tcp://0.0.0.0:7100`; see [Deploy](https://terminalkitten.github.io/channels-tutti/guides/deploy/) |
 | Binary | [GitHub releases](https://github.com/terminalkitten/channels-tutti/releases) | Static builds for Linux (x86_64, arm64, musl) and macOS (x86_64, arm64), with SHA-256 sums |
 
 Then start it:
@@ -126,7 +126,7 @@ A docker-compose service next to the app, sharing a socket through a volume:
 ```yaml
 services:
   tutti:
-    image: ghcr.io/terminalkitten/tutti-broker:0.1
+    image: ghcr.io/terminalkitten/tutti-broker:0.1.0-rc.3
     command: ["--listen", "unix:///run/tutti/tutti.sock", "--unix-mode", "0666"]
     volumes: [tutti:/run/tutti]
   web:
@@ -155,9 +155,9 @@ volumes:
 
 1. `ChannelFull` isn't raised for sends to another process's specific channel. The
    receiving process enforces `capacity` by dropping its oldest message.
-2. Nothing is persisted unless the broker runs with `--persist`. Without it, clients
-   reconnect and re-add their groups after a broker restart, but messages queued in the
-   broker are lost.
+2. Nothing is persisted unless the broker runs with `--persist`, which comes with the
+   next release. Without it, clients reconnect and re-add their groups after a broker
+   restart, but messages queued in the broker are lost.
 3. `group_expiry`, `capacity` and `channel_capacity` are configured on the broker,
    not per client.
 4. Messages are limited to what msgpack can encode, as with channels_redis' default
