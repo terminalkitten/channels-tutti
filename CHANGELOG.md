@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-rc.3] - 2026-12-09
+
 ### Added
 
 - `tutti-broker`: `--max-recv-waiters` caps the receives one connection may have waiting
