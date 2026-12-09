@@ -605,14 +605,14 @@ impl State {
 
     /// SEND. The caller has validated the channel name.
     pub fn send(&self, channel: String, ttl: Duration, payload: &Bytes) -> Result<(), ErrorCode> {
-        let expires = self.deadline(ttl);
         let payload = Payload::new(payload);
         match split_specific(&channel) {
             Some((proc_key, local_id)) => {
-                self.deliver(proc_key, &[local_id], expires, &payload);
+                self.deliver(proc_key, &[local_id], self.deadline(ttl), &payload);
                 Ok(())
             }
-            None => self.send_normal(&channel, Instant::now(), expires, &payload),
+            // The deadline only when it's queued: a waiter takes it now.
+            None => self.send_normal(&channel, Instant::now(), || self.deadline(ttl), &payload),
         }
     }
 
@@ -635,7 +635,7 @@ impl State {
         &self,
         channel: &str,
         now: Instant,
-        expires: Instant,
+        expires: impl FnOnce() -> Instant,
         payload: &Payload<'_>,
     ) -> Result<(), ErrorCode> {
         let mut ch = self.channel(channel);
@@ -675,7 +675,7 @@ impl State {
         if !self.reserve(cost(ch.key().len(), payload.body.len())) {
             return Err(ErrorCode::LimitExceeded);
         }
-        ch.items.push_back((expires, payload.owned()));
+        ch.items.push_back((expires(), payload.owned()));
         Ok(())
     }
 
@@ -789,7 +789,7 @@ impl State {
         }
         for channel in &fan_out.normal {
             // channels_redis ignores full channels in group_send too.
-            let _ = self.send_normal(channel, now, expires, &payload);
+            let _ = self.send_normal(channel, now, || expires, &payload);
         }
     }
 
