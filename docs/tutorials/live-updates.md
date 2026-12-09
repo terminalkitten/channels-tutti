@@ -91,10 +91,12 @@ from django.urls import path
 
 from news.consumers import NewsConsumer
 
-application = ProtocolTypeRouter({
-    "http": django_asgi_app,
-    "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
-})
+application = ProtocolTypeRouter(
+    {
+        "http": django_asgi_app,
+        "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
+    }
+)
 ```
 
 Django has to be set up before the consumer is imported, so those imports come after
@@ -157,9 +159,7 @@ class Command(BaseCommand):
         parser.add_argument("text")
 
     def handle(self, text, **options):
-        async_to_sync(get_channel_layer().group_send)(
-            "news", {"type": "news.update", "text": text}
-        )
+        async_to_sync(get_channel_layer().group_send)("news", {"type": "news.update", "text": text})
 ```
 
 ## Run it

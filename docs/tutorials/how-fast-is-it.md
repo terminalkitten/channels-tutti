@@ -76,9 +76,7 @@ async def listen(i, connected, delays, times):
 
 async def main():
     connected, delays, times = asyncio.Semaphore(0), [], []
-    tasks = [
-        asyncio.create_task(listen(i, connected, delays, times)) for i in range(SOCKETS)
-    ]
+    tasks = [asyncio.create_task(listen(i, connected, delays, times)) for i in range(SOCKETS)]
     for _ in range(SOCKETS):
         await connected.acquire()
     print(f"{SOCKETS} sockets open. Now run: uv run python manage.py burst {MESSAGES}")
@@ -88,8 +86,10 @@ async def main():
     elapsed = max(t for _, t in times) - min(s for s, _ in times)
     print(f"received {total:,} of {SOCKETS * MESSAGES:,} messages in {elapsed:.2f} s")
     print(f"throughput: {total / elapsed:,.0f} messages/s")
-    print(f"latency: p50 {statistics.median(delays) * 1000:.1f} ms, "
-          f"p99 {delays[int(total * 0.99)] * 1000:.1f} ms")
+    print(
+        f"latency: p50 {statistics.median(delays) * 1000:.1f} ms, "
+        f"p99 {delays[int(total * 0.99)] * 1000:.1f} ms"
+    )
 
 
 asyncio.run(main())

@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "tutti-broker"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bytes",
  "clap",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "tutti-client"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "tutti-protocol"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bytes",
  "criterion",

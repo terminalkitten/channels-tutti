@@ -36,11 +36,13 @@ from django.urls import path
 from news.consumers import NewsConsumer
 from news.workers import NewsletterConsumer
 
-application = ProtocolTypeRouter({
-    "http": django_asgi_app,
-    "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
-    "channel": ChannelNameRouter({"newsletter": NewsletterConsumer.as_asgi()}),
-})
+application = ProtocolTypeRouter(
+    {
+        "http": django_asgi_app,
+        "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
+        "channel": ChannelNameRouter({"newsletter": NewsletterConsumer.as_asgi()}),
+    }
+)
 ```
 
 ## Queue the newsletter

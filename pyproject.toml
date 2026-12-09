@@ -41,7 +41,7 @@ classifiers = [
 
 [project.optional-dependencies]
 # `just release-prep` pins this to the same version.
-broker = ["channels-tutti-broker==0.1.0rc3"]
+broker = ["channels-tutti-broker==0.1.0rc4"]
 
 [project.urls]
 Homepage = "https://terminalkitten.github.io/channels-tutti/"
