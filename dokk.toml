@@ -17,6 +17,9 @@ label = "Start"
 items = ["index.md", "getting-started/index.md"]
 
 [[sidebar]]
+autogenerate = "tutorials"
+
+[[sidebar]]
 autogenerate = "guides"
 
 [[sidebar]]

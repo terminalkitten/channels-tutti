@@ -116,3 +116,13 @@ From a checkout, with Rust, [uv](https://docs.astral.sh/uv/) and [just](https://
 A burst of 1,000 messages reaches every member at over 11,000 deliveries/s, with none lost:
 
 ::image[The demo after a 1,000-message burst]{src="../img/demo-burst.png"}
+
+## Next
+
+Three short tutorials, each with scripts to copy:
+
+- [Live updates to every listener](../tutorials/live-updates.md): groups, in scripts and in
+  Django.
+- [Jobs that survive a restart](../tutorials/jobs-that-survive-a-restart.md): a background
+  worker and `--persist`.
+- [How fast is it?](../tutorials/how-fast-is-it.md): measure latency and throughput yourself.
