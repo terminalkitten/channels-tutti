@@ -59,51 +59,6 @@ impl ConnOpts {
     }
 }
 
-/// A stream split into halves for the reader and the writer task.
-pub trait Split: Send + 'static {
-    type Read: AsyncRead + Unpin + Send + 'static;
-    type Write: AsyncWrite + Unpin + Send + 'static;
-
-    fn split(self) -> (Self::Read, Self::Write);
-}
-
-impl Split for tokio::net::TcpStream {
-    type Read = tokio::net::tcp::OwnedReadHalf;
-    type Write = tokio::net::tcp::OwnedWriteHalf;
-
-    fn split(self) -> (Self::Read, Self::Write) {
-        self.into_split()
-    }
-}
-
-#[cfg(unix)]
-impl Split for tokio::net::UnixStream {
-    type Read = tokio::net::unix::OwnedReadHalf;
-    type Write = tokio::net::unix::OwnedWriteHalf;
-
-    fn split(self) -> (Self::Read, Self::Write) {
-        self.into_split()
-    }
-}
-
-/// Streams without owned halves, such as TLS: split behind a lock.
-macro_rules! split_with_lock {
-    ($($stream:ty),*) => {$(
-        impl Split for $stream {
-            type Read = tokio::io::ReadHalf<$stream>;
-            type Write = tokio::io::WriteHalf<$stream>;
-
-            fn split(self) -> (Self::Read, Self::Write) {
-                tokio::io::split(self)
-            }
-        }
-    )*};
-}
-
-split_with_lock!(tokio_rustls::server::TlsStream<tokio::net::TcpStream>);
-#[cfg(test)]
-split_with_lock!(tokio::io::DuplexStream);
-
 type Source<R> = FramedRead<R, FrameCodec>;
 
 fn goodbye(reason: &str) -> Bytes {
@@ -114,13 +69,15 @@ fn goodbye(reason: &str) -> Bytes {
 
 /// Runs one connection, in a `conn` span that gets its `conn_id` and `proc_key` once
 /// the handshake succeeds. `peer` is the client certificate's identity, with mTLS.
-pub async fn run<S: Split>(
+pub async fn run<S>(
     stream: S,
     peer: Option<PeerId>,
     state: Arc<State>,
     opts: Arc<ConnOpts>,
     shutdown: &CancellationToken,
-) {
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let span = tracing::debug_span!(
         "conn",
         conn_id = tracing::field::Empty,
@@ -132,14 +89,16 @@ pub async fn run<S: Split>(
         .await;
 }
 
-async fn serve<S: Split>(
+async fn serve<S>(
     stream: S,
     peer: Option<PeerId>,
     state: Arc<State>,
     opts: Arc<ConnOpts>,
     shutdown: CancellationToken,
-) {
-    let (read, write) = stream.split();
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
     let mut source = FramedRead::new(
         read,
         FrameCodec::new(opts.max_frame_length.min(HELLO_MAX_FRAME_LENGTH) as usize),
