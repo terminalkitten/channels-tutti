@@ -534,10 +534,9 @@ impl State {
     pub fn open(
         limits: Limits,
         dir: &std::path::Path,
-        fsync: crate::Fsync,
         max_pending: usize,
     ) -> std::io::Result<Self> {
-        let (log, restored) = Log::open(dir, fsync, max_pending)?;
+        let (log, restored) = Log::open(dir, max_pending)?;
         tracing::info!(
             dir = %dir.display(),
             messages = restored.items.len(),
@@ -1370,7 +1369,7 @@ mod tests {
             default_capacity: capacity,
             ..Limits::default()
         };
-        State::open(limits, dir, crate::Fsync::No, 1 << 20).unwrap()
+        State::open(limits, dir, 1 << 20).unwrap()
     }
 
     fn drain(s: &State, c: &Arc<Conn>, channel: &str) -> Vec<Bytes> {

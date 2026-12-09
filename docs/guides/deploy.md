@@ -57,8 +57,8 @@ along with the grace buffers of processes that are reconnecting:
 
 - A clean stop (SIGTERM) loses nothing.
 - If the broker process crashes, it loses at most the last millisecond.
-- With `--persist-fsync everysec` (the default), a power loss loses at most about the
-  last second. That's the same as Redis with `appendfsync everysec`.
+- The log is fsynced once a second, so a power loss loses at most about the last second.
+  That's the same as Redis with `appendfsync everysec`, its default.
 - A message received within a millisecond of being sent is never written, so a consumer
   that keeps up causes almost no disk writes.
 - After a crash, a message received just before it may be delivered again.

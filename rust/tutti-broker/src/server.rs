@@ -106,12 +106,7 @@ impl Server {
         };
         let state = match &config.persist {
             None => State::new(limits),
-            Some(dir) => State::open(
-                limits,
-                dir,
-                config.persist_fsync,
-                config.persist_max_pending,
-            )?,
+            Some(dir) => State::open(limits, dir, config.persist_max_pending)?,
         };
         Ok(Self {
             state: Arc::new(state),

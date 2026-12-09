@@ -21,8 +21,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 
-use crate::config::Fsync;
-
 const WAL_MAGIC: &[u8] = b"TUTTIWAL\x00\x01";
 const SNAP_MAGIC: &[u8] = b"TUTTISNP\x00\x01";
 const MAGIC_NAME: usize = 8;
@@ -555,7 +553,7 @@ fn create_dir(dir: &Path) -> io::Result<()> {
 
 impl Log {
     /// Locks `dir`, replays it, and starts a new snapshot and segment.
-    pub fn open(dir: &Path, fsync: Fsync, max_pending: usize) -> io::Result<(Log, Restored)> {
+    pub fn open(dir: &Path, max_pending: usize) -> io::Result<(Log, Restored)> {
         create_dir(dir)?;
         let lock = File::create(dir.join("lock"))?;
         if lock.try_lock().is_err() {
@@ -605,7 +603,6 @@ impl Log {
             len: WAL_MAGIC.len() as u64,
             index,
             dir: dir.to_owned(),
-            fsync,
             stats: stats.clone(),
             buf: Vec::new(),
             batch: Vec::new(),
@@ -762,7 +759,6 @@ struct Writer {
     len: u64,
     index: u64,
     dir: PathBuf,
-    fsync: Fsync,
     stats: Arc<Stats>,
     buf: Vec<u8>,
     batch: Vec<Rec>,
@@ -775,7 +771,7 @@ struct Writer {
 impl Writer {
     fn run(mut self) {
         loop {
-            let timeout = if self.dirty && self.fsync == Fsync::Everysec {
+            let timeout = if self.dirty {
                 SYNC_EVERY.saturating_sub(self.last_sync.elapsed())
             } else {
                 Duration::from_secs(3600)
@@ -816,8 +812,7 @@ impl Writer {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return self.finish(),
             }
-            if self.dirty && self.fsync == Fsync::Everysec && self.last_sync.elapsed() >= SYNC_EVERY
-            {
+            if self.dirty && self.last_sync.elapsed() >= SYNC_EVERY {
                 self.sync();
             }
         }
@@ -952,7 +947,7 @@ mod tests {
     }
 
     fn open(dir: &Path) -> (Log, Restored) {
-        Log::open(dir, Fsync::Everysec, 1 << 20).unwrap()
+        Log::open(dir, 1 << 20).unwrap()
     }
 
     fn far() -> Instant {
@@ -1039,14 +1034,14 @@ mod tests {
     fn a_second_broker_cant_open_the_same_directory() {
         let dir = tempfile::tempdir().unwrap();
         let _first = open(dir.path());
-        let err = Log::open(dir.path(), Fsync::No, 1).err().unwrap();
+        let err = Log::open(dir.path(), 1).err().unwrap();
         assert!(err.to_string().contains("in use"), "{err}");
     }
 
     #[test]
     fn writes_beyond_max_pending_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let (log, _) = Log::open(dir.path(), Fsync::No, 10).unwrap();
+        let (log, _) = Log::open(dir.path(), 10).unwrap();
         assert!(log.enq("a", far(), &Bytes::from(vec![0; 11])).is_none());
         assert_eq!(log.stats.rejected.load(Ordering::Relaxed), 1);
         assert!(log.enq("a", far(), &Bytes::from(vec![0; 10])).is_some());
@@ -1079,7 +1074,7 @@ mod tests {
         let mut data = fs::read(&path).unwrap();
         data[MAGIC_NAME + 1] = 9;
         fs::write(&path, data).unwrap();
-        let err = Log::open(dir.path(), Fsync::No, 1).err().unwrap();
+        let err = Log::open(dir.path(), 1).err().unwrap();
         assert!(err.to_string().contains("newer"), "{err}");
     }
 

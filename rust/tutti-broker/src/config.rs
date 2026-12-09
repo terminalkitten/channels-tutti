@@ -109,14 +109,10 @@ pub struct Config {
     #[arg(long, env = "TUTTI_DISABLE_FLUSH")]
     pub disable_flush: bool,
 
-    /// Keep queued messages and group memberships in this directory, so they survive
-    /// a restart.
+    /// Keep queued messages, group memberships and grace buffers in this directory, so
+    /// they survive a restart. The log is fsynced once a second.
     #[arg(long, env = "TUTTI_PERSIST")]
     pub persist: Option<PathBuf>,
-
-    /// When `--persist` fsyncs its log: `everysec`, or `no` to leave it to the OS.
-    #[arg(long, env = "TUTTI_PERSIST_FSYNC", value_enum, default_value_t = Fsync::Everysec)]
-    pub persist_fsync: Fsync,
 
     /// Log bytes `--persist` may have waiting for the disk; beyond it, a SEND that would
     /// queue fails with `limit_exceeded`.
@@ -131,15 +127,6 @@ pub enum Listen {
     Tcp(String),
     /// `unix:///path`
     Unix(PathBuf),
-}
-
-/// When `--persist` fsyncs its log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Fsync {
-    /// Once a second: a power loss loses at most about a second.
-    Everysec,
-    /// Only at shutdown; the OS writes the rest when it chooses.
-    No,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -180,7 +167,6 @@ mod tests {
         assert_eq!(c.unix_mode, 0o600);
         assert!(!c.disable_flush);
         assert_eq!(c.persist, None);
-        assert_eq!(c.persist_fsync, Fsync::Everysec);
     }
 
     #[test]

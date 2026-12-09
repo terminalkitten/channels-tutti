@@ -130,11 +130,9 @@ Every flag also reads an environment variable, shown in brackets.
 : Reject `flush()` calls. Set it in production.
 
 `--persist DIR` [`TUTTI_PERSIST`]
-: Keep queued messages and group memberships in this directory, so they survive a restart.
-  Off by default. See [Deploy](../guides/deploy.md#persistence).
-
-`--persist-fsync` [`TUTTI_PERSIST_FSYNC`]
-: When the log is fsynced: `everysec`, or `no` to leave it to the OS. Default: `everysec`.
+: Keep queued messages, group memberships and grace buffers in this directory, so they
+  survive a restart. The log is fsynced once a second. Off by default. See
+  [Deploy](../guides/deploy.md#persistence).
 
 `--persist-max-pending` [`TUTTI_PERSIST_MAX_PENDING`]
 : Log bytes that may wait for the disk; beyond it, a send that would queue fails with
