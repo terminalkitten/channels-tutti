@@ -31,13 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tutti-broker`: the library exports only `Server`, `Config`, and `Config`'s `Listen` and
   `LogFormat` enums. An invalid `--listen` or `--log-format` fails while the arguments are
   parsed.
-- `tutti-broker`: group sends fan out from a snapshot of the group, rebuilt after members
-  join or leave, without holding the group's lock, and copy the payload once for all normal
-  members. A 10,000-member group send is about 5× faster in the micro-benchmarks.
-- `tutti-broker`: connections wait on their own shutdown token and one idle timer, replies
-  skip the timer when the outbound queue has room, and TCP and Unix connections use owned
-  read and write halves.
-- Release builds use fat LTO and one codegen unit.
+- `tutti-broker`: group sends fan out from a snapshot of the group, updated in place as
+  members join or leave, without holding the group's lock, and copy the payload once for
+  all normal members. A 10,000-member group send is about 5× faster in the
+  micro-benchmarks, and about 5× faster than before (390 to 74 µs) when a member leaves and
+  joins between sends. A SEND taken by a waiting RECV skips computing its expiry.
+- `tutti-broker`: connections wait on their own shutdown token and one idle timer, and
+  replies skip the timer when the outbound queue has room: about 1.5× to 1.9× the
+  pipelined requests per second over a Unix socket, and 1.1× one at a time.
+- Release builds use fat LTO and one codegen unit: frame decoding is about 15% faster and
+  encoding 5–8%.
 - `tutti-broker`: `--max-queued-bytes` also counts each message's channel name and 64 bytes
   of overhead, so empty messages to many channels can't use unbounded memory.
 
@@ -47,8 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the way `receive` does, in batches on the event loop, without taking the GIL on the
   client's threads: about 6x the throughput for many concurrent calls, and 1.3x for
   calls awaited one by one. The client no longer depends on pyo3-async-runtimes.
-- Packing a `bytearray` or `memoryview` copies it once, and unpacking builds each list
-  at its final size.
+- Packing a `memoryview`, or a `bytearray` over 8 KiB, copies it once (a 1 MiB one
+  about 15% faster), and unpacking builds each list at its final size.
 
 ### Fixed
 
