@@ -80,7 +80,14 @@ fn write_scalar(out: &mut Vec<u8>, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         ok(wr::write_nil(out));
     } else if let Ok(b) = obj.cast::<PyBytes>() {
         ok(wr::write_bin(out, b.as_bytes()));
-    } else if obj.is_instance_of::<PyByteArray>() || obj.is_instance_of::<PyMemoryView>() {
+    } else if let Ok(b) = obj.cast::<PyByteArray>() {
+        // Getting a buffer costs more than a second copy of a small one.
+        if b.len() <= 8192 {
+            ok(wr::write_bin(out, &b.to_vec()));
+        } else {
+            write_buffer(out, obj)?;
+        }
+    } else if obj.is_instance_of::<PyMemoryView>() {
         write_buffer(out, obj)?;
     } else {
         let name = obj.get_type().name()?;
