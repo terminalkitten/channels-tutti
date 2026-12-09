@@ -10,12 +10,19 @@ use bytes::Bytes;
 use criterion::{criterion_group, criterion_main, Criterion};
 use tokio::sync::mpsc;
 use tutti_broker::state::{Limits, State};
+use tutti_broker::Fsync;
 
 const TTL: Duration = Duration::from_secs(60);
 
 fn send(c: &mut Criterion) {
-    let mut g = c.benchmark_group("send");
-    let state = State::new(Limits::default());
+    bench(c, "send", State::new(Limits::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(Limits::default(), dir.path(), Fsync::Everysec, 64 << 20).unwrap();
+    bench(c, "send_persist", state);
+}
+
+fn bench(c: &mut Criterion, name: &str, state: State) {
+    let mut g = c.benchmark_group(name);
     let (tx, mut rx) = mpsc::channel(1 << 16);
     let (conn, _) = state.register("p0!".into(), None, tx).unwrap();
     let payload = Bytes::from(vec![7u8; 64]);

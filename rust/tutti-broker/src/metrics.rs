@@ -130,6 +130,45 @@ pub fn render(state: &State) -> String {
             ("{reason=\"grace\"}".into(), load(&m.dropped_grace)),
         ],
     );
+    if let Some(p) = state.persist_stats() {
+        let count = |c: &AtomicU64| vec![(String::new(), load(c))];
+        metric(
+            "persist_bytes_written_total",
+            "counter",
+            "Bytes written to the --persist log.",
+            &count(&p.bytes_written),
+        );
+        metric(
+            "persist_records_elided_total",
+            "counter",
+            "Log records never written: messages received before their write.",
+            &count(&p.elided),
+        );
+        metric(
+            "persist_pending_bytes",
+            "gauge",
+            "Payload bytes waiting for the log writer.",
+            &gauge(p.pending.load(Ordering::Relaxed)),
+        );
+        metric(
+            "persist_rejected_total",
+            "counter",
+            "SENDs refused because the log writer was too far behind.",
+            &count(&p.rejected),
+        );
+        metric(
+            "persist_snapshots_total",
+            "counter",
+            "Snapshots that replaced the log while running.",
+            &count(&p.snapshots),
+        );
+        metric(
+            "persist_write_errors_total",
+            "counter",
+            "Failed log writes.",
+            &count(&p.write_errors),
+        );
+    }
     metric(
         "handshake_failures_total",
         "counter",

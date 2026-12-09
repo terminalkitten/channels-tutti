@@ -101,7 +101,9 @@ A connected client is trusted with these limits, all configurable (`tutti-broker
 
 - Messages are not encrypted inside the broker, and a client can read any normal
   channel and join any group. Isolate projects with separate brokers, not prefixes.
-- Nothing is written to disk: a broker restart loses queued messages.
+- Without `--persist`, nothing is written to disk. With it, message payloads are stored
+  unencrypted in its directory, which the broker creates with mode `0700`. Put it on an
+  encrypted disk if messages are sensitive.
 
 :::note[Reporting a vulnerability]
 Report vulnerabilities privately through GitHub's

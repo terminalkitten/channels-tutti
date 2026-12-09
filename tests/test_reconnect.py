@@ -117,3 +117,22 @@ async def test_message_over_max_frame_length_fails_alone(tutti_layer):
     await tutti_layer.send(channel, {"type": "small"})
     assert await tutti_layer.receive(channel) == {"type": "small"}
     assert tutti_layer.stats()["connects"] == 1, "the connection stayed up"
+
+
+@pytest.mark.parametrize("hard", [False, True], ids=["sigterm", "sigkill"])
+async def test_persist_keeps_queues_and_groups_across_a_restart(start_broker, tmp_path, hard):
+    broker = start_broker("--persist", str(tmp_path / "data"))
+    layer = layer_on(broker)
+    await layer.send("worker", {"type": "first"})
+    await layer.send("worker", {"type": "second"})
+    assert await step("receive", layer.receive("worker")) == {"type": "first"}
+    await layer.group_add("jobs", "jobs-worker")
+    if hard:
+        await asyncio.sleep(0.05)  # the log is written within ~1 ms, and SIGKILL keeps it
+
+    broker.restart(hard=hard)
+    await reconnected(layer)
+
+    assert await step("receive kept", layer.receive("worker")) == {"type": "second"}
+    await layer.group_send("jobs", {"type": "job"})
+    assert await step("receive group", layer.receive("jobs-worker")) == {"type": "job"}

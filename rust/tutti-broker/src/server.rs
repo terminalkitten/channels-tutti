@@ -90,21 +90,31 @@ impl Server {
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(io::Error::other)?;
         let server_id = format!("{:016x}", u64::from_be_bytes(id));
+        let limits = Limits {
+            default_capacity: config.default_capacity,
+            capacities: config.capacity.clone(),
+            group_expiry: Duration::from_secs(config.group_expiry),
+            flush_enabled: !config.disable_flush,
+            grace: Duration::from_millis(config.grace_ms),
+            grace_max_bytes: config.grace_max_bytes,
+            max_members_per_group: config.max_members_per_group,
+            max_groups_per_conn: config.max_groups_per_conn,
+            max_queued_bytes: config.max_queued_bytes,
+            max_frame_length: config.max_frame_length as usize,
+            max_recv_waiters: config.max_recv_waiters,
+            max_ttl: Duration::from_secs(config.max_ttl),
+        };
+        let state = match &config.persist {
+            None => State::new(limits),
+            Some(dir) => State::open(
+                limits,
+                dir,
+                config.persist_fsync,
+                config.persist_max_pending,
+            )?,
+        };
         Ok(Self {
-            state: Arc::new(State::new(Limits {
-                default_capacity: config.default_capacity,
-                capacities: config.capacity.clone(),
-                group_expiry: Duration::from_secs(config.group_expiry),
-                flush_enabled: !config.disable_flush,
-                grace: Duration::from_millis(config.grace_ms),
-                grace_max_bytes: config.grace_max_bytes,
-                max_members_per_group: config.max_members_per_group,
-                max_groups_per_conn: config.max_groups_per_conn,
-                max_queued_bytes: config.max_queued_bytes,
-                max_frame_length: config.max_frame_length as usize,
-                max_recv_waiters: config.max_recv_waiters,
-                max_ttl: Duration::from_secs(config.max_ttl),
-            })),
+            state: Arc::new(state),
             opts: Arc::new(ConnOpts {
                 server_id,
                 max_frame_length: config.max_frame_length,
@@ -182,7 +192,13 @@ impl Server {
             loop {
                 tokio::select! {
                     () = token2.cancelled() => return,
-                    _ = tick.tick() => state.sweep(),
+                    _ = tick.tick() => {
+                        state.sweep();
+                        if state.checkpoint_due() {
+                            let state = state.clone();
+                            tokio::task::spawn_blocking(move || state.checkpoint());
+                        }
+                    }
                 }
             }
         });
@@ -197,6 +213,7 @@ impl Server {
         {
             tracing::warn!("connections still open after {SHUTDOWN_GRACE:?}, exiting anyway");
         }
+        self.state.close_log();
         #[cfg(unix)]
         for file in socket_paths {
             // Another broker may have taken the path over since.

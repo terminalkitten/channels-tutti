@@ -12,6 +12,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tutti_protocol::names::split_specific;
 use tutti_protocol::{decode, deliver_len, encode, encode_deliver, ErrorCode, Frame};
 
+use crate::persist::{self, Log, Rec, Restored};
 use crate::tls::PeerId;
 
 #[derive(Debug, Clone)]
@@ -208,7 +209,8 @@ fn ids_len<S: AsRef<str>>(local_ids: &[S]) -> usize {
 
 struct Channel {
     capacity: usize,
-    items: VecDeque<(Instant, Bytes)>,
+    /// `(expires, seq, payload)`; the seq is 0 without `--persist`.
+    items: VecDeque<(Instant, u64, Bytes)>,
     waiters: VecDeque<Waiter>,
 }
 
@@ -228,7 +230,7 @@ impl Channel {
     fn charged(&self, name_len: usize) -> usize {
         self.items
             .iter()
-            .map(|(_, p)| cost(name_len, p.len()))
+            .map(|(_, _, p)| cost(name_len, p.len()))
             .sum()
     }
 
@@ -237,12 +239,12 @@ impl Channel {
         name_len: usize,
         now: Instant,
         expired: &AtomicU64,
-    ) -> (Option<Bytes>, usize) {
+    ) -> (Option<(u64, Bytes)>, usize) {
         let mut freed = 0;
-        while let Some((expires, payload)) = self.items.pop_front() {
+        while let Some((expires, seq, payload)) = self.items.pop_front() {
             freed += cost(name_len, payload.len());
             if expires > now {
-                return (Some(payload), freed);
+                return (Some((seq, payload)), freed);
             }
             crate::metrics::inc(expired);
         }
@@ -251,7 +253,7 @@ impl Channel {
 
     fn drop_expired(&mut self, name_len: usize, now: Instant, expired: &AtomicU64) -> usize {
         let mut freed = 0;
-        self.items.retain(|(expires, payload)| {
+        self.items.retain(|(expires, _, payload)| {
             let keep = *expires > now;
             if !keep {
                 freed += cost(name_len, payload.len());
@@ -507,6 +509,7 @@ pub struct State {
     added: DashMap<String, HashSet<(String, String)>>,
     queued_bytes: AtomicUsize,
     pub metrics: crate::metrics::Metrics,
+    log: Option<Log>,
 }
 
 impl State {
@@ -521,6 +524,122 @@ impl State {
             added: DashMap::new(),
             queued_bytes: AtomicUsize::new(0),
             metrics: crate::metrics::Metrics::default(),
+            log: None,
+        }
+    }
+
+    /// A state persisted in `dir` (`--persist`), holding what was there.
+    pub fn open(
+        limits: Limits,
+        dir: &std::path::Path,
+        fsync: crate::Fsync,
+        max_pending: usize,
+    ) -> std::io::Result<Self> {
+        let (log, restored) = Log::open(dir, fsync, max_pending)?;
+        tracing::info!(
+            dir = %dir.display(),
+            messages = restored.items.len(),
+            memberships = restored.members.len(),
+            "persist: restored"
+        );
+        let state = Self {
+            log: Some(log),
+            ..Self::new(limits)
+        };
+        state.restore(restored);
+        Ok(state)
+    }
+
+    fn restore(&self, restored: Restored) {
+        let Some(log) = &self.log else { return };
+        let (now, now_ms) = (Instant::now(), persist::unix_ms_now());
+        let mut dropped = 0;
+        for (seq, (channel, expires, payload)) in restored.items {
+            let Some(expires) = persist::deadline(expires, now_ms, now) else {
+                continue;
+            };
+            let mut ch = self.channel(&channel);
+            let name_len = ch.key().len();
+            // Limits may be lower than when these were queued: the oldest go first.
+            if ch.capacity > 0 && ch.items.len() >= ch.capacity {
+                if let Some((_, old, p)) = ch.items.pop_front() {
+                    self.release(cost(name_len, p.len()));
+                    log.pop(old);
+                    dropped += 1;
+                }
+            }
+            if ch.capacity == 0 || !self.reserve(cost(name_len, payload.len())) {
+                log.pop(seq);
+                dropped += 1;
+                continue;
+            }
+            ch.items.push_back((expires, seq, payload));
+        }
+        self.channels.retain(|_, ch| !ch.is_idle());
+        for ((group, channel), expires) in restored.members {
+            if let Some(expires) = persist::deadline(expires, now_ms, now) {
+                self.groups
+                    .entry(group.into())
+                    .or_default()
+                    .insert(&channel, expires);
+            }
+        }
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                "persist: restored messages over the current limits were dropped"
+            );
+        }
+    }
+
+    /// Log statistics, with `--persist`.
+    pub fn persist_stats(&self) -> Option<&persist::Stats> {
+        self.log.as_ref().map(|log| &*log.stats)
+    }
+
+    /// True when the log should be compacted: then run [`State::checkpoint`].
+    pub fn checkpoint_due(&self) -> bool {
+        self.log
+            .as_ref()
+            .is_some_and(|log| log.checkpoint_due(self.queued_bytes.load(Ordering::Relaxed)))
+    }
+
+    /// Snapshots the queues and groups, replacing the log so far. Blocks.
+    pub fn checkpoint(&self) {
+        let Some(log) = &self.log else { return };
+        if let Err(e) = log.checkpoint(|| self.snapshot(log)) {
+            tracing::error!(error = %e, "persist: snapshot failed");
+        }
+    }
+
+    fn snapshot(&self, log: &Log) -> Vec<Rec> {
+        let mut recs = Vec::new();
+        for ch in &self.channels {
+            for (expires, seq, payload) in &ch.items {
+                recs.push(Rec::Enq {
+                    seq: *seq,
+                    expires: log.unix_ms(*expires),
+                    channel: ch.key().as_str().into(),
+                    payload: payload.clone(),
+                });
+            }
+        }
+        for g in &self.groups {
+            for (channel, expires) in &g.members {
+                recs.push(Rec::GroupSet {
+                    expires: log.unix_ms(*expires),
+                    group: g.key().as_str().into(),
+                    channel: (**channel).into(),
+                });
+            }
+        }
+        recs
+    }
+
+    /// Writes and fsyncs the log, with `--persist`. Changes after this aren't logged.
+    pub fn close_log(&self) {
+        if let Some(log) = &self.log {
+            log.close();
         }
     }
 
@@ -672,10 +791,22 @@ impl State {
                 return Err(ErrorCode::ChannelFull);
             }
         }
-        if !self.reserve(cost(ch.key().len(), payload.body.len())) {
+        let charge = cost(ch.key().len(), payload.body.len());
+        if !self.reserve(charge) {
             return Err(ErrorCode::LimitExceeded);
         }
-        ch.items.push_back((expires(), payload.owned()));
+        let (expires, payload) = (expires(), payload.owned());
+        let seq = match &self.log {
+            None => 0,
+            Some(log) => match log.enq(ch.key(), expires, &payload) {
+                Some(seq) => seq,
+                None => {
+                    self.release(charge);
+                    return Err(ErrorCode::LimitExceeded);
+                }
+            },
+        };
+        ch.items.push_back((expires, seq, payload));
         Ok(())
     }
 
@@ -700,8 +831,11 @@ impl State {
         let name_len = ch.key().len();
         let (payload, freed) = ch.pop_live(name_len, Instant::now(), &self.metrics.dropped_expired);
         self.release(freed);
-        if payload.is_some() {
-            return Ok(payload);
+        if let Some((seq, payload)) = payload {
+            if let Some(log) = &self.log {
+                log.pop(seq);
+            }
+            return Ok(Some(payload));
         }
         conn.waits().insert(req_id, channel);
         ch.waiters.push_back(Waiter {
@@ -741,10 +875,11 @@ impl State {
                 return Err(ErrorCode::LimitExceeded);
             }
         }
-        g.insert(
-            channel,
-            tutti_protocol::expiry_deadline(self.limits.group_expiry),
-        );
+        let expires = tutti_protocol::expiry_deadline(self.limits.group_expiry);
+        g.insert(channel, expires);
+        if let Some(log) = &self.log {
+            log.group_set(group, channel, expires);
+        }
         drop(g);
         self.added
             .entry(conn.proc_key.clone())
@@ -761,6 +896,9 @@ impl State {
             .remove_if(&conn.proc_key, |_, added| added.is_empty());
         if let Some(mut g) = self.groups.get_mut(group) {
             g.remove(channel);
+            if let Some(log) = &self.log {
+                log.group_del(group, channel);
+            }
         }
         self.groups.remove_if(group, |_, g| g.members.is_empty());
     }
@@ -1026,6 +1164,9 @@ impl State {
             self.release(ch.charged(name.len()));
             false
         });
+        if let Some(log) = &self.log {
+            log.flush();
+        }
         Ok(())
     }
 
@@ -1126,6 +1267,96 @@ mod tests {
         assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "1");
         assert_eq!(s.recv(&c, 2, "q".into()).unwrap().unwrap(), "2");
         assert!(s.recv(&c, 3, "q".into()).unwrap().is_none());
+    }
+
+    fn persistent(dir: &std::path::Path, capacity: usize) -> State {
+        let limits = Limits {
+            default_capacity: capacity,
+            ..Limits::default()
+        };
+        State::open(limits, dir, crate::Fsync::No, 1 << 20).unwrap()
+    }
+
+    fn drain(s: &State, c: &Arc<Conn>, channel: &str) -> Vec<Bytes> {
+        let mut out = vec![];
+        while let Some(p) = s.recv(c, 1, channel.into()).unwrap() {
+            out.push(p);
+        }
+        s.recv_cancel(c, 1);
+        out
+    }
+
+    #[test]
+    fn a_restart_keeps_queued_messages_and_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = persistent(dir.path(), 100);
+        let (c, _rx) = conn(&s, "p!");
+        for m in ["1", "2", "3"] {
+            s.send("q".into(), MIN, &Bytes::from(m)).unwrap();
+        }
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "1");
+        s.group_add(&c, "g", "worker").unwrap();
+        s.group_add(&c, "g", "gone").unwrap();
+        s.group_discard(&c, "g", "gone");
+        s.close_log();
+        drop((c, s));
+
+        let s = persistent(dir.path(), 100);
+        s.group_send("g", MIN, &Bytes::from_static(b"to group"));
+        let (c, _rx) = conn(&s, "p!");
+        assert_eq!(drain(&s, &c, "q"), ["2", "3"]);
+        assert_eq!(drain(&s, &c, "worker"), ["to group"]);
+        assert!(drain(&s, &c, "gone").is_empty());
+    }
+
+    #[test]
+    fn a_checkpoint_while_running_keeps_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = persistent(dir.path(), 100);
+        let (c, _rx) = conn(&s, "p!");
+        for m in ["1", "2"] {
+            s.send("q".into(), MIN, &Bytes::from(m)).unwrap();
+        }
+        s.checkpoint();
+        s.send("q".into(), MIN, &Bytes::from_static(b"3")).unwrap();
+        assert_eq!(s.recv(&c, 1, "q".into()).unwrap().unwrap(), "1");
+        s.close_log();
+        drop((c, s));
+
+        let s = persistent(dir.path(), 100);
+        let (c, _rx) = conn(&s, "p!");
+        assert_eq!(drain(&s, &c, "q"), ["2", "3"]);
+    }
+
+    #[test]
+    fn a_lower_capacity_after_restart_drops_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = persistent(dir.path(), 100);
+        for m in ["1", "2", "3"] {
+            s.send("q".into(), MIN, &Bytes::from(m)).unwrap();
+        }
+        s.close_log();
+        drop(s);
+        let s = persistent(dir.path(), 2);
+        s.close_log();
+        drop(s);
+        let s = persistent(dir.path(), 100);
+        let (c, _rx) = conn(&s, "p!");
+        assert_eq!(drain(&s, &c, "q"), ["2", "3"]);
+    }
+
+    #[test]
+    fn flush_is_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = persistent(dir.path(), 100);
+        let (c, _rx) = conn(&s, "p!");
+        s.send("q".into(), MIN, &Bytes::from_static(b"1")).unwrap();
+        s.group_add(&c, "g", "worker").unwrap();
+        s.flush().unwrap();
+        s.close_log();
+        drop((c, s));
+        let s = persistent(dir.path(), 100);
+        assert_eq!(s.sizes().channels + s.sizes().groups, 0);
     }
 
     fn delivered(rx: &mut mpsc::Receiver<Out>) -> Vec<(Vec<String>, Bytes)> {
