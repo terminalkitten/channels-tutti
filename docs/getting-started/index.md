@@ -119,10 +119,11 @@ A burst of 1,000 messages reaches every member at over 11,000 deliveries/s, with
 
 ## Next
 
-Three short tutorials, each with scripts to copy:
+Three short tutorials build one Django project, step by step:
 
-- [Live updates to every listener](../tutorials/live-updates.md): groups, in scripts and in
-  Django.
-- [Jobs that survive a restart](../tutorials/jobs-that-survive-a-restart.md): a background
-  worker and `--persist`.
-- [How fast is it?](../tutorials/how-fast-is-it.md): measure latency and throughput yourself.
+- [Live news on every page](../tutorials/live-updates.md): push news to every open page,
+  across app processes.
+- [Newsletters that survive a restart](../tutorials/jobs-that-survive-a-restart.md): a
+  background worker, and `--persist`.
+- [How fast is it?](../tutorials/how-fast-is-it.md): push news to 200 WebSockets and measure
+  it.

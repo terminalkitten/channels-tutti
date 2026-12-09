@@ -50,8 +50,6 @@ volumes:
 
 ## Persistence
 
-`--persist` is unreleased: it comes with the next release.
-
 By default the broker keeps everything in memory: a restart loses the messages queued on
 normal channels, and the group memberships of normal channels. Processes re-add the groups
 of their own channels themselves. With `--persist DIR`, the broker keeps both in `DIR`,

@@ -1,116 +1,49 @@
 ---
-title: Live updates to every listener
-description: Send one message to a group and see every process get it, then do the same in Django.
+title: Live news on every page
+description: Build a small Django site that pushes news to every open page, across two app processes.
 sidebar:
   order: 1
 ---
 
-Groups are how Channels broadcasts: every channel in a group gets each message sent to it. In
-this tutorial, two listener processes join a group, and a third process announces news to
-both. It takes about five minutes.
+In this tutorial you build *newsroom*, a Django site with one page. A management command
+announces news, and every open page shows it at once, whichever app process its WebSocket is
+on. It takes about ten minutes.
 
-## Before you start
+The next two tutorials build on this project.
 
-You need Python 3.11 or newer. In a new directory:
+## Create the project
 
-```sh
-python -m venv .venv
-source .venv/bin/activate
-pip install --pre "channels-tutti[broker]"
-```
-
-This installs the layer and the `tutti-broker` binary.
-
-## Start the broker
-
-In a first terminal:
+You need [uv](https://docs.astral.sh/uv/). Create the project and add Django, Channels,
+uvicorn and tutti:
 
 ```sh
-tutti-broker --listen unix:///tmp/tutti.sock
+mkdir newsroom && cd newsroom
+uv init --bare
+uv add --prerelease=allow "channels-tutti[broker]" django channels "uvicorn[standard]"
+uv run django-admin startproject newsroom .
+uv run python manage.py startapp news
 ```
 
-The broker keeps running and logs `listening`. Every process below connects to it through
-`/tmp/tutti.sock`.
+`channels-tutti[broker]` brings the layer and the `tutti-broker` binary. `--prerelease=allow`
+lets uv pick a release candidate.
 
-## Write a listener
+## Configure Django
 
-Save this as `listen.py`:
+In `newsroom/settings.py`, add `channels` and `news` to `INSTALLED_APPS`:
 
 ```python
-import asyncio
-import sys
-
-from channels_tutti import TuttiLayer
-
-
-async def main(name: str) -> None:
-    layer = TuttiLayer(hosts=["unix:///tmp/tutti.sock"])
-    channel = await layer.new_channel()
-    await layer.group_add("news", channel)
-    print(f"{name} is listening")
-    while True:
-        message = await layer.receive(channel)
-        print(f"{name} got: {message['text']}")
-
-
-asyncio.run(main(sys.argv[1]))
+INSTALLED_APPS = [
+    ...
+    "channels",
+    "news",
+]
 ```
 
-`new_channel()` gives this process a channel of its own. `group_add()` puts that channel in the
-group `news`.
-
-Start two listeners, each in its own terminal:
-
-```sh
-python listen.py alice
-```
-
-```sh
-python listen.py bob
-```
-
-## Announce something
-
-Save this as `announce.py`:
+and point Channels at tutti, at the end of the file:
 
 ```python
-import asyncio
-import sys
+ASGI_APPLICATION = "newsroom.asgi.application"
 
-from channels_tutti import TuttiLayer
-
-
-async def main(text: str) -> None:
-    layer = TuttiLayer(hosts=["unix:///tmp/tutti.sock"])
-    await layer.group_send("news", {"type": "news.update", "text": text})
-    await layer.close()
-
-
-asyncio.run(main(sys.argv[1]))
-```
-
-Run it from a fourth terminal:
-
-```sh
-python announce.py "tutti is up"
-```
-
-Both listeners print the message:
-
-```text
-alice got: tutti is up
-bob got: tutti is up
-```
-
-Stop a listener with Ctrl-C and announce again: the other one still gets it. Start a third
-listener, and it gets every announcement from then on.
-
-## The same in Django
-
-In a Django project, each WebSocket connection is a consumer with its own channel. Configure
-the layer in `settings.py`:
-
-```python
 CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_tutti.TuttiLayer",
@@ -119,7 +52,10 @@ CHANNEL_LAYERS = {
 }
 ```
 
-The consumer joins the group when a browser connects:
+## Write the consumer
+
+Each open page holds a WebSocket, and each WebSocket is a consumer with a channel of its own.
+The consumer joins the group `news` when the page connects. Create `news/consumers.py`:
 
 ```python
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
@@ -137,23 +73,126 @@ class NewsConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({"text": event["text"]})
 ```
 
-Any Django code can announce, for example a view or a management command:
+A message with `"type": "news.update"` runs `news_update()`: Channels swaps the dot for an
+underscore.
+
+Route WebSockets to it in `newsroom/asgi.py`:
+
+```python
+import os
+
+from django.core.asgi import get_asgi_application
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "newsroom.settings")
+django_asgi_app = get_asgi_application()
+
+from channels.routing import ProtocolTypeRouter, URLRouter
+from django.urls import path
+
+from news.consumers import NewsConsumer
+
+application = ProtocolTypeRouter({
+    "http": django_asgi_app,
+    "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
+})
+```
+
+Django has to be set up before the consumer is imported, so those imports come after
+`get_asgi_application()`.
+
+## Add the page
+
+Create `news/templates/news/index.html`:
+
+```html
+<!doctype html>
+<title>Newsroom</title>
+<h1>Live news</h1>
+<ul id="news"></ul>
+<script>
+  const socket = new WebSocket(`ws://${location.host}/ws/news/`);
+  socket.onmessage = (event) => {
+    const item = document.createElement("li");
+    item.textContent = JSON.parse(event.data).text;
+    document.getElementById("news").prepend(item);
+  };
+</script>
+```
+
+Serve it from `news/views.py`:
+
+```python
+from django.shortcuts import render
+
+
+def index(request):
+    return render(request, "news/index.html")
+```
+
+and replace `newsroom/urls.py` with:
+
+```python
+from django.urls import path
+
+from news.views import index
+
+urlpatterns = [path("", index)]
+```
+
+## Add the announce command
+
+Any Django code can send to the group: a view, a signal, a Celery task. Here it's a
+management command. Create `news/management/commands/announce.py`:
 
 ```python
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.core.management.base import BaseCommand
 
-async_to_sync(get_channel_layer().group_send)(
-    "news", {"type": "news.update", "text": "tutti is up"}
-)
+
+class Command(BaseCommand):
+    help = "Sends a news item to every open page."
+
+    def add_arguments(self, parser):
+        parser.add_argument("text")
+
+    def handle(self, text, **options):
+        async_to_sync(get_channel_layer().group_send)(
+            "news", {"type": "news.update", "text": text}
+        )
 ```
 
-Channels calls the consumer method named after `type`, with the dot as an underscore:
-`news.update` runs `news_update()`. Every browser on the page gets the text, whichever app
-process its socket is on.
+## Run it
+
+Start the broker in one terminal:
+
+```sh
+uv run tutti-broker --listen unix:///tmp/tutti.sock
+```
+
+Then start two app processes, each in its own terminal, as a real deployment would run
+several:
+
+```sh
+uv run uvicorn newsroom.asgi:application --port 8000
+```
+
+```sh
+uv run uvicorn newsroom.asgi:application --port 8001
+```
+
+Open <http://127.0.0.1:8000/> and <http://127.0.0.1:8001/> side by side, and announce
+something from a fifth terminal:
+
+```sh
+uv run python manage.py announce "tutti is up"
+```
+
+Both pages show the news at once. The command ran in its own process, and the two pages are
+on different app processes: the broker routed the message to both.
 
 ## Next
 
-- [Jobs that survive a restart](jobs-that-survive-a-restart.md): keep queued work across
-  broker restarts.
-- [Deploy](../guides/deploy.md): run the broker under systemd or Docker.
+- [Newsletters that survive a restart](jobs-that-survive-a-restart.md): a background worker,
+  and `--persist`.
+- [How fast is it?](how-fast-is-it.md): push news to 200 sockets and measure it.

@@ -1,159 +1,128 @@
 ---
-title: Jobs that survive a restart
-description: Queue work for a background worker, restart the broker, and lose nothing.
+title: Newsletters that survive a restart
+description: Queue emails for a background worker, restart the broker, and lose nothing with --persist.
 sidebar:
   order: 2
 ---
 
-A shop sends each invoice in the background: the checkout view queues a job, and a worker
-sends the email. If the broker restarts between the two, during a deploy for example, the
-queued jobs are lost by default. With `--persist`, they wait for the worker.
+newsroom sends a weekly newsletter. A management command queues one email per subscriber, and
+a background worker sends them. If the broker restarts in between, during a deploy for
+example, the queued emails are lost by default. With `--persist`, they wait for the worker.
 
-:::note
-`--persist` is unreleased: it comes with the next release.
-:::
+This tutorial continues the project from [Live news on every page](live-updates.md).
 
-## Before you start
+## Write the worker
 
-Set up a directory as in [Live updates](live-updates.md#before-you-start).
-
-## Queue some jobs
-
-Save this as `enqueue.py`:
-
-```python
-import asyncio
-
-from channels_tutti import TuttiLayer
-
-
-async def main() -> None:
-    layer = TuttiLayer(hosts=["unix:///tmp/tutti.sock"], expiry=3600)
-    for invoice in range(1, 6):
-        await layer.send("invoices", {"type": "invoice.send", "invoice": invoice})
-        print(f"queued invoice {invoice}")
-    await layer.close()
-
-
-asyncio.run(main())
-```
-
-`invoices` is a normal channel: the broker holds its messages until a process receives them.
-`expiry=3600` keeps each job for an hour instead of the default 60 seconds.
-
-Save the worker as `worker.py`:
-
-```python
-import asyncio
-
-from channels_tutti import TuttiLayer
-
-
-async def main() -> None:
-    layer = TuttiLayer(hosts=["unix:///tmp/tutti.sock"], expiry=3600)
-    print("worker started")
-    while True:
-        message = await layer.receive("invoices")
-        print(f"sending invoice {message['invoice']}")
-
-
-asyncio.run(main())
-```
-
-## Without persistence: the jobs are lost
-
-:::steps
-1. Start the broker: `tutti-broker --listen unix:///tmp/tutti.sock`
-2. Queue the jobs: `python enqueue.py`
-3. Stop the broker with Ctrl-C and start it again, as a deploy would.
-4. Start the worker: `python worker.py`
-:::
-
-The worker prints `worker started` and nothing else. The five invoices were only in the
-broker's memory.
-
-## With persistence: the jobs wait
-
-Repeat the steps, but start the broker with a data directory:
-
-```sh
-tutti-broker --listen unix:///tmp/tutti.sock --persist ./tutti-data
-```
-
-After the restart, the broker logs what it restored:
-
-```text
-INFO persist: restored dir=./tutti-data messages=5 memberships=0 grace_buffers=0
-```
-
-And the worker sends every invoice, in order:
-
-```text
-worker started
-sending invoice 1
-sending invoice 2
-sending invoice 3
-sending invoice 4
-sending invoice 5
-```
-
-Try it with `kill -9` instead of Ctrl-C: a crashed broker loses at most the last
-millisecond.
-
-## The same in Django
-
-The worker is a consumer, and `runworker` runs it. In `invoices/consumers.py`:
+A worker is a consumer that reads from a named channel instead of a WebSocket. Create
+`news/workers.py`:
 
 ```python
 from channels.consumer import SyncConsumer
 
 
-class InvoiceConsumer(SyncConsumer):
-    def invoice_send(self, message):
-        send_invoice_email(message["invoice"])
+class NewsletterConsumer(SyncConsumer):
+    def newsletter_send(self, message):
+        print(f"sending the newsletter to {message['to']}", flush=True)
 ```
 
-Route the `invoices` channel to it in `asgi.py`:
+A real worker would call `send_mail()` here.
+
+Route the channel `newsletter` to it in `newsroom/asgi.py`:
 
 ```python
-from channels.routing import ChannelNameRouter, ProtocolTypeRouter
+from channels.routing import ChannelNameRouter, ProtocolTypeRouter, URLRouter
+from django.urls import path
 
-from invoices.consumers import InvoiceConsumer
+from news.consumers import NewsConsumer
+from news.workers import NewsletterConsumer
 
 application = ProtocolTypeRouter({
     "http": django_asgi_app,
-    "channel": ChannelNameRouter({"invoices": InvoiceConsumer.as_asgi()}),
+    "websocket": URLRouter([path("ws/news/", NewsConsumer.as_asgi())]),
+    "channel": ChannelNameRouter({"newsletter": NewsletterConsumer.as_asgi()}),
 })
 ```
 
-The checkout view queues the job:
+## Queue the newsletter
+
+Create `news/management/commands/newsletter.py`:
 
 ```python
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.core.management.base import BaseCommand
+
+SUBSCRIBERS = ["ada@example.com", "grace@example.com", "linus@example.com"]
 
 
-def checkout(request):
-    order = ...
-    async_to_sync(get_channel_layer().send)(
-        "invoices", {"type": "invoice.send", "invoice": order.id}
-    )
+class Command(BaseCommand):
+    help = "Queues this week's newsletter for every subscriber."
+
+    def handle(self, **options):
+        send = async_to_sync(get_channel_layer().send)
+        for to in SUBSCRIBERS:
+            send("newsletter", {"type": "newsletter.send", "to": to})
+            self.stdout.write(f"queued the newsletter for {to}")
 ```
 
-Set `expiry` in `CHANNEL_LAYERS` to how long a job may wait, and run the worker next to the
-app:
+`newsletter` is a normal channel: the broker holds its messages until a worker takes them.
+
+Messages expire after 60 seconds by default. A queued email may wait longer, so raise
+`expiry` in `newsroom/settings.py`:
+
+```python
+"CONFIG": {"hosts": ["unix:///tmp/tutti.sock"], "expiry": 3600},
+```
+
+## Without persistence: the emails are lost
+
+:::steps
+1. Start the broker: `uv run tutti-broker --listen unix:///tmp/tutti.sock`
+2. Queue the newsletter: `uv run python manage.py newsletter`
+3. Stop the broker with Ctrl-C and start it again, as a deploy would.
+4. Start the worker: `uv run python manage.py runworker newsletter`
+:::
+
+The worker prints `Running worker for channels ['newsletter']` and nothing else. The three
+emails were only in the broker's memory.
+
+## With persistence: the emails wait
+
+Stop the worker, and repeat the steps with a data directory for the broker:
 
 ```sh
-python manage.py runworker invoices
+uv run tutti-broker --listen unix:///tmp/tutti.sock --persist ./tutti-data
 ```
+
+After the restart, the broker logs what it restored:
+
+```text
+INFO tutti_broker::state: persist: restored dir=./tutti-data messages=3 memberships=0 grace_buffers=0
+```
+
+and the worker sends every email, in order:
+
+```text
+Running worker for channels ['newsletter']
+sending the newsletter to ada@example.com
+sending the newsletter to grace@example.com
+sending the newsletter to linus@example.com
+```
+
+The worker may also print a `UserWarning` from asgiref about a "non-async-marked callable".
+It comes from Channels' `SyncConsumer` and is harmless.
+
+Try `kill -9` on the broker instead of Ctrl-C: a crashed broker loses at most the last
+millisecond.
 
 ## What persistence covers
 
-- A broker restart or crash: queued jobs, group memberships and the messages kept for
-  reconnecting processes survive.
-- Not a worker crash: a job the worker already received is gone from the broker. Make the job
-  safe to run again, or record that it's done, if that matters.
-- A power loss loses at most about the last second.
+- **A broker restart or crash:** queued messages, group memberships and the messages kept
+  for reconnecting processes all survive. The pages from the first tutorial stay in their
+  group too.
+- **A power loss:** at most about the last second is lost.
+- **Not a worker crash:** an email the worker already took is gone from the broker. If that
+  matters, record what was sent, so a job can safely run again.
 
-For running the broker with a data directory under systemd or Docker, see
+To run the broker with a data directory under systemd or Docker, see
 [Deploy](../guides/deploy.md#persistence).

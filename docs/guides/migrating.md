@@ -24,9 +24,9 @@ Processes on Redis and on tutti don't see each other's messages. Switch every pr
 
 1. `ChannelFull` isn't raised for sends to another process's specific channel. The
    receiving process enforces `capacity` by dropping its oldest message.
-2. Nothing is persisted unless the broker runs with `--persist`, which comes with the
-   next release. Without it, clients reconnect and re-add their groups after a broker
-   restart, but messages queued in the broker are lost.
+2. Nothing is persisted unless the broker runs with `--persist`. Without it, clients
+   reconnect and re-add their groups after a broker restart, but messages queued in the
+   broker are lost.
 3. `group_expiry`, `capacity` and `channel_capacity` are configured on the broker,
    not per client.
 4. Messages are limited to what msgpack can encode, as with channels_redis' default
