@@ -1,4 +1,5 @@
-//! `--persist DIR`: queued messages and group memberships survive a restart.
+//! `--persist DIR`: queued messages, group memberships and grace buffers survive a
+//! restart.
 //!
 //! Changes go to an append-only log, written by one thread once a millisecond at most.
 //! A message queued and received within the same write never reaches the disk. At
@@ -8,7 +9,7 @@
 //! Files are a magic and version, then frames: `len u32, crc32 u32` (big endian) and
 //! `len` bytes of records. Replay stops at the first torn or corrupt frame.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,23 @@ pub enum Rec {
         channel: Box<str>,
     },
     Flush,
+    /// A DELIVER kept for an away process, at the front of its buffer or the back.
+    GraceAdd {
+        front: bool,
+        key: Box<str>,
+        /// Empty without mTLS.
+        peer: Bytes,
+        item: GraceItem,
+    },
+}
+
+/// A DELIVER in a grace buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraceItem {
+    pub seq: u64,
+    pub expires: u64,
+    pub local_ids: Vec<Box<str>>,
+    pub payload: Bytes,
 }
 
 const ENQ: u8 = 1;
@@ -63,6 +81,7 @@ const POP: u8 = 2;
 const GROUP_SET: u8 = 3;
 const GROUP_DEL: u8 = 4;
 const FLUSH: u8 = 5;
+const GRACE_ADD: u8 = 6;
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u16).to_be_bytes());
@@ -105,6 +124,24 @@ impl Rec {
                 put_str(out, channel);
             }
             Rec::Flush => out.push(FLUSH),
+            Rec::GraceAdd {
+                front,
+                key,
+                peer,
+                item,
+            } => {
+                out.push(GRACE_ADD);
+                out.push(u8::from(*front));
+                out.extend_from_slice(&item.seq.to_be_bytes());
+                out.extend_from_slice(&item.expires.to_be_bytes());
+                put_str(out, key);
+                out.extend_from_slice(&(peer.len() as u32).to_be_bytes());
+                out.extend_from_slice(peer);
+                out.extend_from_slice(&(item.local_ids.len() as u16).to_be_bytes());
+                item.local_ids.iter().for_each(|id| put_str(out, id));
+                out.extend_from_slice(&(item.payload.len() as u32).to_be_bytes());
+                out.extend_from_slice(&item.payload);
+            }
         }
     }
 
@@ -114,10 +151,7 @@ impl Rec {
                 seq: r.u64()?,
                 expires: r.u64()?,
                 channel: r.str()?,
-                payload: {
-                    let n = r.u32()? as usize;
-                    Bytes::copy_from_slice(r.take(n)?)
-                },
+                payload: r.bytes()?,
             },
             POP => Rec::Pop { seq: r.u64()? },
             GROUP_SET => Rec::GroupSet {
@@ -130,6 +164,24 @@ impl Rec {
                 channel: r.str()?,
             },
             FLUSH => Rec::Flush,
+            GRACE_ADD => {
+                let front = r.u8()? != 0;
+                let (seq, expires, key) = (r.u64()?, r.u64()?, r.str()?);
+                let peer = r.bytes()?;
+                let n = u16::from_be_bytes(r.array()?);
+                let local_ids = (0..n).map(|_| r.str()).collect::<Option<_>>()?;
+                Rec::GraceAdd {
+                    front,
+                    key,
+                    peer,
+                    item: GraceItem {
+                        seq,
+                        expires,
+                        local_ids,
+                        payload: r.bytes()?,
+                    },
+                }
+            }
             _ => return None,
         })
     }
@@ -161,6 +213,11 @@ impl<'a> Reader<'a> {
 
     fn u64(&mut self) -> Option<u64> {
         self.array().map(u64::from_be_bytes)
+    }
+
+    fn bytes(&mut self) -> Option<Bytes> {
+        let n = self.u32()? as usize;
+        Some(Bytes::copy_from_slice(self.take(n)?))
     }
 
     fn str(&mut self) -> Option<Box<str>> {
@@ -214,6 +271,9 @@ pub struct Restored {
     pub items: BTreeMap<u64, (Box<str>, u64, Bytes)>,
     /// Group memberships: `(group, channel) → expires`.
     pub members: HashMap<(Box<str>, Box<str>), u64>,
+    /// Grace buffers: `key → (peer, items oldest first)`.
+    pub grace: HashMap<Box<str>, (Bytes, VecDeque<GraceItem>)>,
+    grace_keys: HashMap<u64, Box<str>>,
     next_seq: u64,
 }
 
@@ -232,7 +292,9 @@ impl Restored {
                 self.items.insert(seq, (channel, expires, payload));
             }
             Rec::Pop { seq } => {
-                self.items.remove(&seq);
+                if self.items.remove(&seq).is_none() {
+                    self.pop_grace(seq);
+                }
             }
             Rec::GroupSet {
                 expires,
@@ -247,6 +309,39 @@ impl Restored {
             Rec::Flush => {
                 self.items.clear();
                 self.members.clear();
+                self.grace.clear();
+                self.grace_keys.clear();
+            }
+            Rec::GraceAdd {
+                front,
+                key,
+                peer,
+                item,
+            } => {
+                self.next_seq = self.next_seq.max(item.seq + 1);
+                if self.grace_keys.contains_key(&item.seq) {
+                    return;
+                }
+                self.grace_keys.insert(item.seq, key.clone());
+                let (p, items) = self.grace.entry(key).or_default();
+                *p = peer;
+                if front {
+                    items.push_front(item);
+                } else {
+                    items.push_back(item);
+                }
+            }
+        }
+    }
+
+    fn pop_grace(&mut self, seq: u64) {
+        let Some(key) = self.grace_keys.remove(&seq) else {
+            return;
+        };
+        if let Some((_, items)) = self.grace.get_mut(&key) {
+            items.retain(|i| i.seq != seq);
+            if items.is_empty() {
+                self.grace.remove(&key);
             }
         }
     }
@@ -254,6 +349,15 @@ impl Restored {
     fn drop_expired(&mut self, now_ms: u64) {
         self.items.retain(|_, (_, expires, _)| *expires > now_ms);
         self.members.retain(|_, expires| *expires > now_ms);
+        for (_, items) in self.grace.values_mut() {
+            items.retain(|i| i.expires > now_ms);
+        }
+        self.grace.retain(|_, (_, items)| !items.is_empty());
+        self.grace_keys = self
+            .grace
+            .iter()
+            .flat_map(|(key, (_, items))| items.iter().map(|i| (i.seq, key.clone())))
+            .collect();
     }
 
     fn records(&self) -> impl Iterator<Item = Rec> + '_ {
@@ -274,7 +378,15 @@ impl Restored {
                 group: group.clone(),
                 channel: channel.clone(),
             });
-        items.chain(members)
+        let grace = self.grace.iter().flat_map(|(key, (peer, items))| {
+            items.iter().map(|item| Rec::GraceAdd {
+                front: false,
+                key: key.clone(),
+                peer: peer.clone(),
+                item: item.clone(),
+            })
+        });
+        items.chain(members).chain(grace)
     }
 }
 
@@ -546,6 +658,35 @@ impl Log {
         Some(seq)
     }
 
+    /// Logs a DELIVER kept for `key` and returns its seq. Never refused: grace buffers
+    /// are bounded already.
+    pub fn grace_add<S: AsRef<str>>(
+        &self,
+        front: bool,
+        key: &str,
+        peer: &[u8],
+        expires: Instant,
+        local_ids: &[S],
+        payload: &Bytes,
+    ) -> u64 {
+        self.stats
+            .pending
+            .fetch_add(payload.len(), Ordering::Relaxed);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        self.send(Rec::GraceAdd {
+            front,
+            key: key.into(),
+            peer: Bytes::copy_from_slice(peer),
+            item: GraceItem {
+                seq,
+                expires: self.unix_ms(expires),
+                local_ids: local_ids.iter().map(|id| id.as_ref().into()).collect(),
+                payload: payload.clone(),
+            },
+        });
+        seq
+    }
+
     pub fn pop(&self, seq: u64) {
         self.send(Rec::Pop { seq });
     }
@@ -695,7 +836,11 @@ impl Writer {
         let mut n = 0;
         for (i, rec) in self.batch.iter().enumerate() {
             match rec {
-                Rec::Enq { seq, .. } => {
+                Rec::Enq { seq, .. }
+                | Rec::GraceAdd {
+                    item: GraceItem { seq, .. },
+                    ..
+                } => {
                     self.enq_at.insert(*seq, i);
                 }
                 Rec::Pop { seq } => {
@@ -722,8 +867,10 @@ impl Writer {
         let (batch, dead) = (&self.batch, &self.dead);
         frame(&mut self.buf, |out| {
             for (rec, dead) in batch.iter().zip(dead) {
-                if let Rec::Enq { payload, .. } = rec {
-                    freed += payload.len();
+                match rec {
+                    Rec::Enq { payload, .. } => freed += payload.len(),
+                    Rec::GraceAdd { item, .. } => freed += item.payload.len(),
+                    _ => {}
                 }
                 if !dead {
                     rec.encode(out);
@@ -790,6 +937,20 @@ mod tests {
         }
     }
 
+    fn grace_add(seq: u64, key: &str, peer: &'static [u8]) -> Rec {
+        Rec::GraceAdd {
+            front: seq.is_multiple_of(2),
+            key: key.into(),
+            peer: Bytes::from_static(peer),
+            item: GraceItem {
+                seq,
+                expires: u64::MAX,
+                local_ids: vec!["a".into(), "b".into()],
+                payload: Bytes::from_static(b"x"),
+            },
+        }
+    }
+
     fn open(dir: &Path) -> (Log, Restored) {
         Log::open(dir, Fsync::Everysec, 1 << 20).unwrap()
     }
@@ -818,6 +979,8 @@ mod tests {
                 channel: "p!x".into(),
             },
             Rec::Flush,
+            grace_add(9, "p!", b"\x00\x00\x00\x02caalice"),
+            grace_add(10, "q!", b""),
         ];
         let mut buf = Vec::new();
         frame(&mut buf, |out| recs.iter().for_each(|r| r.encode(out)));
@@ -931,7 +1094,8 @@ mod tests {
                     payload: payload.into(),
                 }
             ),
-            (0..20u64).prop_map(|seq| Rec::Pop { seq }),
+            (0..40u64).prop_map(|seq| Rec::Pop { seq }),
+            (20..40u64, "[pq]!").prop_map(|(seq, key)| grace_add(seq, &key, b"")),
             (name, name).prop_map(|(g, c)| Rec::GroupSet {
                 expires: u64::MAX,
                 group: g.into(),
@@ -945,7 +1109,11 @@ mod tests {
         ]
     }
 
-    type Model = (Vec<(u64, Box<str>, Bytes)>, Vec<(Box<str>, Box<str>)>);
+    type Model = (
+        Vec<(u64, Box<str>, Bytes)>,
+        Vec<(Box<str>, Box<str>)>,
+        Vec<(Box<str>, Vec<u64>)>,
+    );
 
     fn state(r: &Restored) -> Model {
         let items = r
@@ -955,7 +1123,13 @@ mod tests {
             .collect();
         let mut members: Vec<_> = r.members.keys().cloned().collect();
         members.sort();
-        (items, members)
+        let mut grace: Vec<_> = r
+            .grace
+            .iter()
+            .map(|(k, (_, items))| (k.clone(), items.iter().map(|i| i.seq).collect()))
+            .collect();
+        grace.sort();
+        (items, members, grace)
     }
 
     proptest! {

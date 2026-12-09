@@ -70,6 +70,14 @@ impl PeerId {
     }
 
     /// The identity of a verified peer's certificate chain, if its leaf parses.
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(crate) fn from_bytes(id: &[u8]) -> Self {
+        Self(id.into())
+    }
+
     pub(crate) fn of(chain: &[CertificateDer<'_>]) -> Option<Self> {
         let cert = webpki::EndEntityCert::try_from(chain.first()?).ok()?;
         Some(Self::from_names(cert.issuer(), cert.subject()))

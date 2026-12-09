@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `tutti-broker`: `--persist DIR` keeps queued messages and group memberships across
-  restarts, in an append-only log written once a millisecond at most and fsynced each
+- `tutti-broker`: `--persist DIR` keeps queued messages, group memberships and grace
+  buffers across restarts, in an append-only log written once a millisecond at most and fsynced each
   second (`--persist-fsync everysec`, as Redis' `appendfsync everysec`). A clean stop loses
   nothing. Messages received before their write never reach the disk, and snapshots don't
   pause the broker. A sent-then-received message costs about 30 ns more, and sends to a

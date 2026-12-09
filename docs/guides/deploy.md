@@ -52,7 +52,8 @@ volumes:
 
 By default the broker keeps everything in memory: a restart loses the messages queued on
 normal channels, and the group memberships of normal channels. Processes re-add the groups
-of their own channels themselves. With `--persist DIR`, the broker keeps both in `DIR`:
+of their own channels themselves. With `--persist DIR`, the broker keeps both in `DIR`,
+along with the grace buffers of processes that are reconnecting:
 
 - A clean stop (SIGTERM) loses nothing.
 - If the broker process crashes, it loses at most the last millisecond.
@@ -61,6 +62,8 @@ of their own channels themselves. With `--persist DIR`, the broker keeps both in
 - A message received within a millisecond of being sent is never written, so a consumer
   that keeps up causes almost no disk writes.
 - After a crash, a message received just before it may be delivered again.
+- After a restart, each grace buffer gets a new `--grace-ms` window. Only the client
+  certificate that held the process key can claim it, as before the restart.
 
 At startup the broker replays `DIR` before it listens. If a file was cut short or corrupted,
 it logs a warning, skips everything after the damage and starts. One broker at a time can

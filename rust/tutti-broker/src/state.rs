@@ -472,6 +472,8 @@ mod procs {
 
 /// A DELIVER kept for a process while it's away.
 pub struct KeptDeliver {
+    /// 0 without `--persist`.
+    pub seq: u64,
     pub expires: Instant,
     pub local_ids: Vec<String>,
     pub payload: Bytes,
@@ -540,6 +542,7 @@ impl State {
             dir = %dir.display(),
             messages = restored.items.len(),
             memberships = restored.members.len(),
+            grace_buffers = restored.grace.len(),
             "persist: restored"
         );
         let state = Self {
@@ -584,12 +587,64 @@ impl State {
                     .insert(&channel, expires);
             }
         }
+        for (key, (peer, items)) in restored.grace {
+            dropped += self.restore_grace(log, key, &peer, items, now, now_ms);
+        }
         if dropped > 0 {
             tracing::warn!(
                 dropped,
                 "persist: restored messages over the current limits were dropped"
             );
         }
+    }
+
+    /// Reopens a grace buffer for a full grace window: the broker's downtime doesn't
+    /// count. Returns how many items were dropped.
+    fn restore_grace(
+        &self,
+        log: &Log,
+        key: Box<str>,
+        peer: &[u8],
+        items: VecDeque<persist::GraceItem>,
+        now: Instant,
+        now_ms: u64,
+    ) -> usize {
+        let total = items.len();
+        let mut grace = Grace {
+            until: now + self.limits.grace,
+            peer: (!peer.is_empty()).then(|| PeerId::from_bytes(peer)),
+            items: VecDeque::new(),
+            bytes: 0,
+            charged: 0,
+        };
+        let mut full = self.limits.grace.is_zero();
+        // Newest first: at the byte cap, the oldest are the ones to drop.
+        for item in items.into_iter().rev() {
+            let len = item.payload.len();
+            let local_ids: Vec<String> = item.local_ids.iter().map(|id| id.to_string()).collect();
+            let charge = cost(ids_len(&local_ids), len);
+            let expires = persist::deadline(item.expires, now_ms, now);
+            full = full
+                || grace.bytes + len > self.limits.grace_max_bytes
+                || expires.is_some_and(|_| !self.reserve(charge));
+            let Some(expires) = expires.filter(|_| !full) else {
+                log.pop(item.seq);
+                continue;
+            };
+            grace.bytes += len;
+            grace.charged += charge;
+            grace.items.push_front(KeptDeliver {
+                seq: item.seq,
+                expires,
+                local_ids,
+                payload: item.payload,
+            });
+        }
+        let dropped = total - grace.items.len();
+        if !grace.items.is_empty() {
+            self.grace.insert(key.into(), grace);
+        }
+        dropped
     }
 
     /// Log statistics, with `--persist`.
@@ -630,6 +685,22 @@ impl State {
                     expires: log.unix_ms(*expires),
                     group: g.key().as_str().into(),
                     channel: (**channel).into(),
+                });
+            }
+        }
+        for g in &self.grace {
+            let peer = g.peer.as_ref().map_or(&[][..], PeerId::as_bytes);
+            for d in &g.items {
+                recs.push(Rec::GraceAdd {
+                    front: false,
+                    key: g.key().as_str().into(),
+                    peer: Bytes::copy_from_slice(peer),
+                    item: persist::GraceItem {
+                        seq: d.seq,
+                        expires: log.unix_ms(d.expires),
+                        local_ids: d.local_ids.iter().map(|id| id.as_str().into()).collect(),
+                        payload: d.payload.clone(),
+                    },
                 });
             }
         }
@@ -674,7 +745,15 @@ impl State {
             let grace = grace.remove();
             self.release(grace.charged);
             let total = grace.items.len();
-            kept.extend(grace.items.into_iter().filter(|d| d.expires > now));
+            let live = grace.until > now;
+            for d in grace.items {
+                if let Some(log) = &self.log {
+                    log.pop(d.seq);
+                }
+                if live && d.expires > now {
+                    kept.push(d);
+                }
+            }
             self.drop_grace(total - kept.len());
         }
         slot.insert(conn.clone());
@@ -970,20 +1049,28 @@ impl State {
             grace.charged -= freed;
             self.release(freed);
             self.drop_grace(1);
+            if let Some(log) = &self.log {
+                log.pop(old.seq);
+            }
         }
         let charge = cost(ids_len(local_ids), len);
         if !self.reserve(charge) {
             self.drop_grace(1);
             return;
         }
-        let expires = expires.min(grace.until);
         grace.bytes += len;
         grace.charged += charge;
+        let payload = payload.owned();
+        let seq = self.log.as_ref().map_or(0, |log| {
+            let peer = grace.peer.as_ref().map_or(&[][..], PeerId::as_bytes);
+            log.grace_add(false, proc_key, peer, expires, local_ids, &payload)
+        });
         let local_ids = local_ids.iter().map(|id| id.as_ref().to_owned()).collect();
         grace.items.push_back(KeptDeliver {
+            seq,
             expires,
             local_ids,
-            payload: payload.owned(),
+            payload,
         });
     }
 
@@ -996,6 +1083,7 @@ impl State {
             .iter()
             .filter_map(|out| match decode(&out.frame) {
                 Ok(Frame::Deliver { local_ids, payload }) => Some(KeptDeliver {
+                    seq: 0,
                     expires: out.expires.unwrap_or(now),
                     local_ids,
                     payload,
@@ -1030,8 +1118,7 @@ impl State {
         let until = grace.until;
         let mut kept = 0;
         for d in delivers.into_iter().rev() {
-            let expires = d.expires.min(until);
-            if expires <= now {
+            if d.expires.min(until) <= now {
                 continue;
             }
             // These are the oldest: at the byte cap, they're the ones to drop.
@@ -1043,10 +1130,16 @@ impl State {
             grace.bytes += len;
             grace.charged += charge;
             // A copy, so the item doesn't pin the whole frame it was decoded from.
+            let payload = Bytes::copy_from_slice(&d.payload);
+            let seq = self.log.as_ref().map_or(0, |log| {
+                let peer = grace.peer.as_ref().map_or(&[][..], PeerId::as_bytes);
+                log.grace_add(true, proc_key, peer, d.expires, &d.local_ids, &payload)
+            });
             grace.items.push_front(KeptDeliver {
-                expires,
+                seq,
+                expires: d.expires,
                 local_ids: d.local_ids,
-                payload: Bytes::copy_from_slice(&d.payload),
+                payload,
             });
             kept += 1;
         }
@@ -1194,6 +1287,9 @@ impl State {
             if !keep {
                 self.release(g.charged);
                 self.drop_grace(g.items.len());
+                if let Some(log) = &self.log {
+                    g.items.iter().for_each(|d| log.pop(d.seq));
+                }
             }
             keep
         });
@@ -1307,6 +1403,48 @@ mod tests {
         assert_eq!(drain(&s, &c, "q"), ["2", "3"]);
         assert_eq!(drain(&s, &c, "worker"), ["to group"]);
         assert!(drain(&s, &c, "gone").is_empty());
+    }
+
+    #[test]
+    fn a_restart_keeps_grace_buffers_in_order_for_their_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = persistent(dir.path(), 100);
+        let (alice, mallory) = (
+            PeerId::from_names(b"ca", b"alice"),
+            PeerId::from_names(b"ca", b"mallory"),
+        );
+        let c = register_as(&s, "p!", &alice).unwrap();
+        let (tx, mut old_rx) = mpsc::channel(8);
+        let c2 = s.register("q!".into(), None, tx).unwrap().0;
+        s.send("x.q!a".into(), MIN, &Bytes::from_static(b"1"))
+            .unwrap();
+        let unsent: Vec<_> = std::iter::from_fn(|| old_rx.try_recv().ok()).collect();
+        s.on_disconnect(&c);
+        s.on_disconnect(&c2);
+        s.send("x.p!a".into(), MIN, &Bytes::from_static(b"a"))
+            .unwrap();
+        s.send("x.q!a".into(), MIN, &Bytes::from_static(b"2"))
+            .unwrap();
+        s.keep_unsent("q!", &unsent);
+        s.checkpoint();
+        s.send("x.q!a".into(), MIN, &Bytes::from_static(b"3"))
+            .unwrap();
+        s.close_log();
+        drop((c, c2, s));
+
+        let s = persistent(dir.path(), 100);
+        assert!(register_as(&s, "p!", &mallory).is_none());
+        let (tx, _rx) = mpsc::channel(8);
+        let (_c, kept) = s.register("p!".into(), Some(alice), tx).unwrap();
+        assert_eq!(kept.len(), 1);
+        let (_c, mut rx) = conn(&s, "q!");
+        let payloads: Vec<_> = delivered(&mut rx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(payloads, ["1", "2", "3"]);
+        s.close_log();
+        drop(s);
+
+        let s = persistent(dir.path(), 100);
+        assert!(s.grace.is_empty(), "replayed buffers aren't restored again");
     }
 
     #[test]
