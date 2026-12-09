@@ -1,6 +1,6 @@
 name: Release
 
-# Publishing a GitHub release (the Release Drafter draft) builds every artifact; publishing
+# Publishing a GitHub release (the draft release-draft.yml keeps) builds every artifact; publishing
 # waits for approval of the `release` environment. A `vX.Y.Z-rc.N` release publishes too:
 # pip and cargo only install it when asked for, and the Docker image doesn't move `latest`.
 on:

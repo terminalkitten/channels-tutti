@@ -1,0 +1,45 @@
+name: Release draft
+
+# After `just release-prep X` is pushed, keeps a draft release vX with that version's
+# CHANGELOG section as its notes. Publishing the draft starts release.yml.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version=$(sed -nE '/^\[workspace.package\]/,/^\[/ s/^version = "(.*)"/\1/p' Cargo.toml)
+          tag="v$version"
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "$tag is already published"; exit 0
+          fi
+          awk -v v="$version" 'index($0, "## [" v "]") == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section for $version"; exit 0
+          fi
+          cat >> notes.md <<NOTES
+
+          **Install:** \`pip install "channels-tutti[broker]==$version"\`, \`cargo install tutti-broker --version $version\`
+          or \`docker pull ghcr.io/terminalkitten/tutti-broker:$version\`.
+          NOTES
+          pre=()
+          case "$version" in *-*) pre=(--prerelease) ;; esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --target "$GITHUB_SHA" --notes-file notes.md "${pre[@]}"
+          else
+            gh release create "$tag" --draft --title "$tag" --target "$GITHUB_SHA" --notes-file notes.md "${pre[@]}"
+          fi
